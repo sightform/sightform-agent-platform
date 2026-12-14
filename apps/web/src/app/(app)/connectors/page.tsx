@@ -1,7 +1,8 @@
 import { Button, PageHeader } from "@sightform/ui";
 import { formatWhen } from "@/domain/cost";
-import { canWrite } from "@/domain/types";
+import { canWrite, type Connector } from "@/domain/types";
 import { hintLabel } from "@/gateway/policy";
+import { connectorAuthKind } from "@/mcp/oauth";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { addConnectorAction, disconnectConnectorAction, setToolAllowedAction, setToolEffectAction, syncConnectorAction } from "@/server/actions";
@@ -77,8 +78,7 @@ export default async function ConnectorsPage({ searchParams }: { searchParams: P
             </div>
             <p className="break-all text-[13px] text-lg-body">{connector.url}</p>
             <p className="text-[12px] text-lg-muted">
-              {connector.authSecret ? `${connector.authSecret.key}: ${secretSet ? "set" : "not set"}` : "No auth"} · last sync{" "}
-              {connector.lastSyncAt ? formatWhen(connector.lastSyncAt) : "never"}
+              {authLine(connector, secretSet)} · last sync {connector.lastSyncAt ? formatWhen(connector.lastSyncAt) : "never"}
             </p>
             {connector.statusMessage ? <p className="text-[13px] text-lg-ink">{connector.statusMessage}</p> : null}
             {writable && connector.url !== "mock://local" ? (
@@ -177,6 +177,13 @@ export default async function ConnectorsPage({ searchParams }: { searchParams: P
       </ul>
     </div>
   );
+}
+
+function authLine(connector: Connector, secretSet: boolean): string {
+  const kind = connectorAuthKind(connector);
+  if (kind === "oauth") return `OAuth · ${statusLabel(connector.status)}`;
+  if (kind === "bearer") return `${connector.authSecret?.key ?? "Bearer"}: ${secretSet ? "set" : "not set"}`;
+  return "No auth";
 }
 
 function statusLabel(status: "ok" | "needs_signin" | "error"): string {

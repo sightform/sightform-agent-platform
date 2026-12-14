@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createMemoryStore } from "@/db/memory-store";
-import { seedJobHunt } from "./seed";
+import { seedJobHunt, stillMockFallback } from "./seed";
 
 describe("job-hunt seed", () => {
   it("creates the three showcase agents once", async () => {
@@ -50,5 +50,28 @@ describe("job-hunt seed", () => {
     const seeded = await fresh.agents.list();
     expect(seeded.find((agent) => agent.name === "Resume tailor")?.tools).toEqual([{ connectorId: "wiki", tool: "ask", mode: "auto" }]);
     expect(seeded.find((agent) => agent.name === "Outreach drafter")?.tools).toEqual([{ connectorId: "wiki", tool: "edit", mode: "approve" }]);
+  });
+
+  it("rebinds a mock grant whose jsonb keys are tool then connectorId", async () => {
+    const reversed = { tool: "lookup_note", connectorId: "mock" };
+    expect(stillMockFallback([reversed], "read")).toBe(true);
+    expect(JSON.stringify([reversed])).not.toBe(JSON.stringify([{ connectorId: "mock", tool: "lookup_note" }]));
+    const store = createMemoryStore();
+    await seedJobHunt(store);
+    const tailor = (await store.agents.list()).find((agent) => agent.name === "Resume tailor");
+    await store.agents.update(tailor!.id, { tools: [reversed] });
+    const version = (await store.agents.get(tailor!.id))?.version;
+    await seedJobHunt(store);
+    expect((await store.agents.get(tailor!.id))?.version).toBe(version);
+    await store.connectors.save({
+      id: "wiki",
+      name: "Anahana",
+      url: "https://www.anahana.com/mcp",
+      authType: "oauth",
+      status: "ok",
+      tools: [{ name: "read_page", description: "Read", readOnlyHint: true, untrusted: true }],
+    });
+    await seedJobHunt(store);
+    expect((await store.agents.get(tailor!.id))?.tools).toEqual([{ connectorId: "wiki", tool: "read_page", mode: "auto" }]);
   });
 });

@@ -62,9 +62,17 @@ export function showcaseGrants(connectors: Connector[], kind: "read" | "write"):
   return kind === "write" ? [{ connectorId: "mock", tool: "send_note" }] : [{ connectorId: "mock", tool: "lookup_note" }];
 }
 
-function stillMockFallback(tools: ToolGrant[], kind: "read" | "write"): boolean {
+/** Grant identity ignores object key order. Postgres jsonb does not preserve it. */
+export function sameToolGrants(left: ToolGrant[], right: ToolGrant[]): boolean {
+  const key = (grant: ToolGrant) => `${grant.connectorId}\0${grant.tool}\0${grant.mode ?? ""}`;
+  const a = left.map(key).sort();
+  const b = right.map(key).sort();
+  return a.length === b.length && a.every((item, index) => item === b[index]);
+}
+
+export function stillMockFallback(tools: ToolGrant[], kind: "read" | "write"): boolean {
   const expected = kind === "write" ? [{ connectorId: "mock", tool: "send_note" }] : [{ connectorId: "mock", tool: "lookup_note" }];
-  return JSON.stringify(tools) === JSON.stringify(expected);
+  return sameToolGrants(tools, expected);
 }
 
 /** Sample showcase agents. Resume tailor and Outreach drafter bind to a connected server when one is synced. */
@@ -103,7 +111,7 @@ export async function seedJobHunt(store: Store): Promise<void> {
       continue;
     }
     if (!spec.kind || !stillMockFallback(current.tools, spec.kind)) continue;
-    if (JSON.stringify(current.tools) === JSON.stringify(spec.tools)) continue;
+    if (sameToolGrants(current.tools, spec.tools)) continue;
     await store.agents.update(current.id, { tools: spec.tools, instructions: spec.instructions });
     await store.agents.activate(current.id);
   }
