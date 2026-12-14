@@ -33,14 +33,32 @@ export const agentsTable = pgTable("agents", {
   maxUsdPerDay: doublePrecision("max_usd_per_day").notNull(),
   status: text("status").notNull().$type<AgentStatus>(),
   version: integer("version").notNull(),
+  publishedVersionId: text("published_version_id"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull(),
+});
+
+export const agentVersionsTable = pgTable("agent_versions", {
+  id: text("id").primaryKey(),
+  agentId: text("agent_id").notNull(),
+  version: integer("version").notNull(),
+  instructions: text("instructions").notNull(),
+  modelProvider: text("model_provider").notNull(),
+  modelName: text("model_name").notNull(),
+  toolGrants: jsonb("tool_grants").notNull().$type<ToolGrant[]>(),
+  triggers: jsonb("triggers").notNull().$type<Trigger[]>(),
+  approvalPolicy: jsonb("approval_policy").notNull().$type<ApprovalPolicy>(),
+  maxSteps: integer("max_steps").notNull(),
+  maxUsdPerRun: doublePrecision("max_usd_per_run").notNull(),
+  maxUsdPerDay: doublePrecision("max_usd_per_day").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull(),
 });
 
 export const runsTable = pgTable("runs", {
   id: text("id").primaryKey(),
   agentId: text("agent_id").notNull(),
   agentVersion: integer("agent_version").notNull(),
+  agentVersionId: text("agent_version_id"),
   trigger: text("trigger").notNull(),
   input: text("input").notNull(),
   output: text("output"),
@@ -129,13 +147,45 @@ export const SCHEMA_SQL = [
     max_usd_per_day double precision NOT NULL,
     status text NOT NULL,
     version integer NOT NULL,
+    published_version_id text,
     created_at timestamptz NOT NULL,
     updated_at timestamptz NOT NULL
   )`,
+  `ALTER TABLE agents ADD COLUMN IF NOT EXISTS published_version_id text`,
+  `CREATE TABLE IF NOT EXISTS agent_versions (
+    id text PRIMARY KEY,
+    agent_id text NOT NULL,
+    version integer NOT NULL,
+    instructions text NOT NULL,
+    model_provider text NOT NULL,
+    model_name text NOT NULL,
+    tool_grants jsonb NOT NULL,
+    triggers jsonb NOT NULL,
+    approval_policy jsonb NOT NULL,
+    max_steps integer NOT NULL,
+    max_usd_per_run double precision NOT NULL,
+    max_usd_per_day double precision NOT NULL,
+    created_at timestamptz NOT NULL,
+    UNIQUE (agent_id, version)
+  )`,
+  `INSERT INTO agent_versions (
+     id, agent_id, version, instructions, model_provider, model_name, tool_grants, triggers,
+     approval_policy, max_steps, max_usd_per_run, max_usd_per_day, created_at
+   )
+   SELECT a.id || '-v' || a.version::text, a.id, a.version, a.instructions, a.model_provider, a.model_name,
+          a.tool_grants, a.triggers, a.approval_policy, a.max_steps, a.max_usd_per_run, a.max_usd_per_day, a.updated_at
+   FROM agents a
+   WHERE a.version >= 1
+     AND NOT EXISTS (SELECT 1 FROM agent_versions v WHERE v.agent_id = a.id AND v.version = a.version)`,
+  `UPDATE agents AS a
+     SET published_version_id = v.id
+     FROM agent_versions v
+     WHERE a.published_version_id IS NULL AND v.agent_id = a.id AND v.version = a.version`,
   `CREATE TABLE IF NOT EXISTS runs (
     id text PRIMARY KEY,
     agent_id text NOT NULL,
     agent_version integer NOT NULL,
+    agent_version_id text,
     trigger text NOT NULL,
     input text NOT NULL,
     output text,
@@ -148,6 +198,11 @@ export const SCHEMA_SQL = [
     trace_id text NOT NULL,
     error text
   )`,
+  `ALTER TABLE runs ADD COLUMN IF NOT EXISTS agent_version_id text`,
+  `UPDATE runs AS r
+     SET agent_version_id = v.id
+     FROM agent_versions v
+     WHERE r.agent_version_id IS NULL AND v.agent_id = r.agent_id AND v.version = r.agent_version`,
   `CREATE INDEX IF NOT EXISTS runs_agent_idx ON runs (agent_id, started_at)`,
   `CREATE TABLE IF NOT EXISTS steps (
     id text PRIMARY KEY,

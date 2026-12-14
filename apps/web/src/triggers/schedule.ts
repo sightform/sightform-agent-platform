@@ -74,7 +74,9 @@ export async function tickSchedules(store: Store, engine: Pick<RunEngine, "enque
   const created: string[] = [];
   for (const agent of await store.agents.list()) {
     if (agent.status !== "active") continue;
-    const schedule = agent.triggers.find((trigger) => trigger.kind === "schedule");
+    const published = agent.publishedVersionId ? await store.versions.get(agent.publishedVersionId) : null;
+    const triggers = published?.triggers ?? agent.triggers;
+    const schedule = triggers.find((trigger) => trigger.kind === "schedule");
     if (!schedule || schedule.kind !== "schedule") continue;
     if (!cronMatches(schedule.cron, now, schedule.tz)) continue;
     const key = minuteKey(now, schedule.tz);
@@ -83,7 +85,8 @@ export async function tickSchedules(store: Store, engine: Pick<RunEngine, "enque
     if (fired) continue;
     const run = await store.runs.create({
       agentId: agent.id,
-      agentVersion: agent.version,
+      agentVersion: published?.version ?? agent.version,
+      agentVersionId: published?.id ?? agent.publishedVersionId,
       trigger: "schedule",
       input: schedule.input?.trim() || "Scheduled run.",
     });

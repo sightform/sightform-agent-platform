@@ -36,7 +36,9 @@ export async function acceptWebhook(input: {
 }): Promise<{ ok: true; runId: string } | { ok: false; status: number; error: string }> {
   if (input.paused) return { ok: false, status: 409, error: "All runs are paused." };
   const agent = await input.store.agents.get(input.agentId);
-  const trigger = agent?.triggers.find((item): item is Extract<Trigger, { kind: "webhook" }> => item.kind === "webhook");
+  const published = agent?.publishedVersionId ? await input.store.versions.get(agent.publishedVersionId) : null;
+  const triggers = published?.triggers ?? agent?.triggers ?? [];
+  const trigger = triggers.find((item): item is Extract<Trigger, { kind: "webhook" }> => item.kind === "webhook");
   if (!agent || !trigger) return { ok: false, status: 404, error: "Not found" };
   if (agent.status !== "active") return { ok: false, status: 409, error: "This agent is paused." };
   const now = input.now ?? new Date();
@@ -55,7 +57,8 @@ export async function acceptWebhook(input: {
   if (!claimed) return { ok: false, status: 409, error: "Replay" };
   const run = await input.store.runs.create({
     agentId: agent.id,
-    agentVersion: agent.version,
+    agentVersion: published?.version ?? agent.version,
+    agentVersionId: published?.id ?? agent.publishedVersionId,
     trigger: "webhook",
     input: input.body.slice(0, 4000) || "Webhook",
   });

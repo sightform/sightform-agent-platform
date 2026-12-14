@@ -1,4 +1,4 @@
-import type { Agent, AgentStatus, Approval, Connector, ID, ModelRef, Org, Role, Run, RunStatus, RunTrigger, Step, StepDraft, ToolGrant, User } from "@/domain/types";
+import type { Agent, AgentStatus, AgentVersion, Approval, Connector, ID, ModelRef, Org, Role, Run, RunStatus, RunTrigger, Step, StepDraft, ToolGrant, User } from "@/domain/types";
 
 export interface NewAgent {
   name: string;
@@ -14,6 +14,7 @@ export interface NewAgent {
 export interface NewRun {
   agentId: ID;
   agentVersion: number;
+  agentVersionId?: ID;
   trigger: RunTrigger;
   input: string;
 }
@@ -33,7 +34,7 @@ export interface RunPatch {
 /**
  * Seam 3. Repository interface. Callers see domain types only.
  * v0 ships one adapter: Postgres via Drizzle (a URL, bundled or managed).
- * Publish lands later. Approvals are the inbox; pause-all lives on the org row.
+ * Activate writes an immutable AgentVersion. Approvals are the inbox; pause-all lives on the org row.
  */
 export interface Store {
   id: string;
@@ -54,9 +55,15 @@ export interface Store {
     create: (input: NewAgent) => Promise<Agent>;
     update: (
       id: ID,
-      patch: Partial<Pick<Agent, "name" | "description" | "instructions" | "model" | "limits" | "status" | "tools">>,
+      patch: Partial<Pick<Agent, "name" | "description" | "instructions" | "model" | "limits" | "status" | "tools" | "triggers">>,
     ) => Promise<Agent>;
+    /** Snapshot the current draft as the next immutable version and mark the agent active. */
+    activate: (id: ID) => Promise<Agent>;
     delete: (id: ID) => Promise<boolean>;
+  };
+  versions: {
+    get: (id: ID) => Promise<AgentVersion | null>;
+    forAgent: (agentId: ID) => Promise<AgentVersion[]>;
   };
   runs: {
     list: (agentId?: ID) => Promise<Run[]>;

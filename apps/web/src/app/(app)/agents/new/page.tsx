@@ -1,6 +1,7 @@
 import { redirect } from "next/navigation";
 import { Button, PageHeader } from "@sightform/ui";
-import { canWrite } from "@/domain/types";
+import { canWrite, DEFAULT_MAX_STEPS } from "@/domain/types";
+import { GrantModeFields } from "@/components/grant-modes";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
@@ -45,18 +46,7 @@ export default async function NewAgentPage({ searchParams }: { searchParams: Pro
             ))}
           </select>
         </div>
-        <fieldset className="grid gap-2">
-          <legend className="text-[13px] text-lg-ink">Tools</legend>
-          {connectors.flatMap((connector) =>
-            connector.tools.map((tool) => (
-              <label key={`${connector.id}/${tool.name}`} className="flex items-center gap-2 text-[14px] text-lg-body">
-                <input type="checkbox" name="grant" value={`${connector.id}/${tool.name}`} />
-                {tool.name}
-              </label>
-            )),
-          )}
-          <p className="text-[12px] text-lg-muted">Unchecked tools are denied. Send, spend, and delete pause for approval.</p>
-        </fieldset>
+        <GrantModeFields connectors={connectors} grants={[]} />
         <div className="grid gap-1.5">
           <Label htmlFor="trigger">Trigger</Label>
           <select id="trigger" name="trigger" className="sf-field" defaultValue="manual">
@@ -82,12 +72,21 @@ export default async function NewAgentPage({ searchParams }: { searchParams: Pro
           <Input id="replayWindowSec" name="replayWindowSec" type="number" min="1" step="1" defaultValue={300} />
         </div>
         <div className="grid gap-1.5">
+          <Label htmlFor="maxSteps">Max steps</Label>
+          <Input id="maxSteps" name="maxSteps" type="number" min="1" max="100" step="1" defaultValue={DEFAULT_MAX_STEPS} required />
+        </div>
+        <div className="grid gap-1.5">
           <Label htmlFor="runCapUsd">Run cap (USD)</Label>
           <Input id="runCapUsd" name="runCapUsd" type="number" min="0.0001" step="any" defaultValue={cap} required />
         </div>
-        <Button type="submit" variant="black">
-          Create agent
-        </Button>
+        <div className="flex flex-wrap gap-2">
+          <Button type="submit" name="intent" value="draft" variant="raised">
+            Save draft
+          </Button>
+          <Button type="submit" name="intent" value="activate" variant="black">
+            Activate
+          </Button>
+        </div>
       </form>
     </div>
   );

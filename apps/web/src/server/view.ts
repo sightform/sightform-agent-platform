@@ -13,6 +13,7 @@ export interface RunView {
     tokensIn: number;
     tokensOut: number;
     traceId: string;
+    agentVersion: number;
     error: string | null;
     startedAt: string;
     endedAt: string | null;
@@ -55,6 +56,7 @@ export function toRunView(run: Run, steps: Step[], agentName: string, approvals:
       tokensIn: run.tokensIn,
       tokensOut: run.tokensOut,
       traceId: run.traceId,
+      agentVersion: run.agentVersion,
       error: run.error ?? null,
       startedAt: run.startedAt.toISOString(),
       endedAt: run.endedAt ? run.endedAt.toISOString() : null,

@@ -36,7 +36,9 @@ export function RunLive({ initial }: { initial: RunView }) {
       </p>
       <div className="mt-2 flex flex-wrap items-end justify-between gap-3">
         <h1 className="lg-title">Run</h1>
-        <p className="font-num text-[13px] text-lg-muted">{data.run.status.replaceAll("_", " ")}</p>
+        <p className="font-num text-[13px] text-lg-muted">
+          {data.run.status.replaceAll("_", " ")} · version {data.run.agentVersion}
+        </p>
       </div>
 
       <div className="sf-plate mt-6 grid gap-4 p-4 sm:grid-cols-4">

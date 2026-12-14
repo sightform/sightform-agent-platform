@@ -47,6 +47,10 @@ export function dailyCapMessage(spentTodayUsd: number, dailyCapUsd: number): str
   return `Daily cap of ${formatUsd(dailyCapUsd)} is reached (${formatUsd(spentTodayUsd)} spent today). This run was not started.`;
 }
 
+export function agentDailyCapMessage(spentTodayUsd: number, dailyCapUsd: number): string {
+  return `Agent daily cap of ${formatUsd(dailyCapUsd)} is reached (${formatUsd(spentTodayUsd)} spent on this agent today). This run was not started.`;
+}
+
 export function formatUsd(n: number): string {
   if (!Number.isFinite(n) || Math.abs(n) < 5e-5) return "$0.00";
   const abs = Math.abs(n);

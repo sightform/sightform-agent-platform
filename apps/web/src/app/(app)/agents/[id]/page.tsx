@@ -5,6 +5,7 @@ import { formatUsd, formatWhen } from "@/domain/cost";
 import { canWrite, type Trigger } from "@/domain/types";
 import { createEnvSecretStore } from "@/seams/secrets";
 import { WEBHOOK_SECRET_REF } from "@/triggers/webhook";
+import { GrantModeFields } from "@/components/grant-modes";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
@@ -28,7 +29,12 @@ export default async function AgentPage({
   const store = await getStore();
   const agent = await store.agents.get(id);
   if (!agent) notFound();
-  const [listed, runs] = await Promise.all([readModelList(getModels()), store.runs.list(agent.id)]);
+  const [listed, runs, connectors, published] = await Promise.all([
+    readModelList(getModels()),
+    store.runs.list(agent.id),
+    store.connectors.list(),
+    agent.publishedVersionId ? store.versions.get(agent.publishedVersionId) : Promise.resolve(null),
+  ]);
   const models = listed.models;
   const writable = session ? canWrite(session.role) : false;
   const webhook = agent.triggers.find((trigger): trigger is Extract<Trigger, { kind: "webhook" }> => trigger.kind === "webhook");
@@ -45,11 +51,17 @@ export default async function AgentPage({
       <PageHeader
         eyebrow="Agents"
         title={agent.name}
-        subtitle={`${agent.status} · ${triggerLabel} · cap ${formatUsd(agent.limits.maxUsdPerRun)}`}
+        subtitle={`${agent.status} · ${agent.version > 0 ? `version ${agent.version}` : "no version yet"} · ${triggerLabel} · cap ${formatUsd(agent.limits.maxUsdPerRun)}`}
       />
       {error ? <p className="sf-plate mt-4 px-4 py-3 text-[13px]">{error}</p> : null}
       {listed.error ? <p className="sf-plate mt-4 px-4 py-3 text-[13px]">{listed.error}</p> : null}
       {saved ? <p className="sf-plate mt-4 px-4 py-3 text-[13px]">Saved.</p> : null}
+      {published &&
+      (published.instructions !== agent.instructions ||
+        published.limits.maxSteps !== agent.limits.maxSteps ||
+        JSON.stringify(published.tools) !== JSON.stringify(agent.tools)) ? (
+        <p className="sf-plate mt-4 px-4 py-3 text-[13px]">Version {published.version} is live. This page is an unpublished draft.</p>
+      ) : null}
 
       <form action={updateAgentAction} className="sf-plate mt-6 grid max-w-xl gap-4 p-5">
         <input type="hidden" name="agentId" value={agent.id} />
@@ -74,6 +86,11 @@ export default async function AgentPage({
             })}
           </select>
         </div>
+        <GrantModeFields connectors={connectors} grants={agent.tools} disabled={!writable} />
+        <div className="grid gap-1.5">
+          <Label htmlFor="maxSteps">Max steps</Label>
+          <Input id="maxSteps" name="maxSteps" type="number" min="1" max="100" step="1" defaultValue={agent.limits.maxSteps} required disabled={!writable} />
+        </div>
         <div className="grid gap-1.5">
           <Label htmlFor="runCapUsd">Run cap (USD)</Label>
           <Input
@@ -88,9 +105,14 @@ export default async function AgentPage({
           />
         </div>
         {writable ? (
-          <Button type="submit" variant="raised">
-            Save
-          </Button>
+          <div className="flex flex-wrap gap-2">
+            <Button type="submit" name="intent" value="draft" variant="raised">
+              Save draft
+            </Button>
+            <Button type="submit" name="intent" value="activate" variant="black">
+              Activate
+            </Button>
+          </div>
         ) : (
           <p className="text-[13px] text-lg-muted">Viewers cannot edit agents.</p>
         )}
@@ -98,7 +120,7 @@ export default async function AgentPage({
 
       {writable ? (
         <section className="sf-plate mt-4 grid max-w-xl gap-3 p-5">
-          <h2 className="text-[16px] text-lg-ink">{agent.status === "paused" ? "Paused" : "Active"}</h2>
+          <h2 className="text-[16px] text-lg-ink">{agent.status === "paused" ? "Paused" : agent.status === "draft" ? "Draft" : "Active"}</h2>
           <p className="text-[13px] text-lg-muted">A paused agent does not start from its schedule or webhook.</p>
           <form action={setAgentStatusAction}>
             <input type="hidden" name="agentId" value={agent.id} />

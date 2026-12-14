@@ -64,7 +64,7 @@ test("login, use the rail, create an agent, run it, and sign out", async ({ page
   await page.getByLabel("Name").fill(invoiceName);
   await page.getByLabel("Instructions").fill("Summarize the task in one sentence. Do not call tools.");
   await page.getByLabel("Model").selectOption({ index: 0 });
-  await page.getByRole("button", { name: "Create agent" }).click();
+  await page.getByRole("button", { name: "Activate" }).click();
   await expect(page.getByRole("heading", { name: invoiceName })).toBeVisible();
   await page.getByRole("button", { name: "Run" }).click();
   await expect(page.getByRole("listitem").getByText("Draft ready")).toBeVisible({ timeout: 20_000 });
@@ -102,7 +102,7 @@ test("record create and run", async ({ browser, browserName }) => {
   await page.getByLabel("Name").fill(named("Recorded agent", "chromium"));
   await page.getByLabel("Instructions").fill("Reply with a short status.");
   await page.getByLabel("Model").selectOption({ index: 0 });
-  await page.getByRole("button", { name: "Create agent" }).click();
+  await page.getByRole("button", { name: "Activate" }).click();
   await page.getByRole("button", { name: "Run" }).click();
   await expect(page.getByRole("listitem").getByText("Draft ready")).toBeVisible({ timeout: 20_000 });
   const video = page.video();
@@ -121,9 +121,9 @@ test("a granted tool runs, an ungranted tool is denied, and send waits for appro
   const noteName = named("Note runner", browserName);
   await page.getByLabel("Name").fill(noteName);
   await page.getByLabel("Instructions").fill("Use the granted tools, then write the status.");
-  await page.getByRole("checkbox", { name: "lookup_note" }).check();
-  await page.getByRole("checkbox", { name: "send_note" }).check();
-  await page.getByRole("button", { name: "Create agent" }).click();
+  await page.getByLabel("lookup_note mode").selectOption("mock/lookup_note:auto");
+  await page.getByLabel("send_note mode").selectOption("mock/send_note:approve");
+  await page.getByRole("button", { name: "Activate" }).click();
   await expect(page.getByRole("heading", { name: noteName })).toBeVisible();
   await page.getByRole("button", { name: "Run" }).click();
   await expect(page.getByText("Mock note")).toBeVisible({ timeout: 20_000 });
@@ -155,8 +155,8 @@ async function startGrantedSend(page: Page, name: string) {
   await page.getByRole("link", { name: "New agent" }).first().click();
   await page.getByLabel("Name").fill(name);
   await page.getByLabel("Instructions").fill("Use the granted send tool.");
-  await page.getByRole("checkbox", { name: "send_note" }).check();
-  await page.getByRole("button", { name: "Create agent" }).click();
+  await page.getByLabel("send_note mode").selectOption("mock/send_note:approve");
+  await page.getByRole("button", { name: "Activate" }).click();
   await expect(page.getByRole("heading", { name })).toBeVisible();
   await page.getByRole("button", { name: "Run" }).click();
   await expect(page.getByRole("button", { name: "Approve" })).toBeVisible({ timeout: 20_000 });
@@ -217,7 +217,7 @@ test("a schedule fires once and a signed webhook starts a run", async ({ page, b
       await page.screenshot({ path: `${artifactsDir}/triggers-390.png`, fullPage: true });
       await page.setViewportSize({ width: 1440, height: 900 });
     }
-    await page.getByRole("button", { name: "Create agent" }).click();
+    await page.getByRole("button", { name: "Activate" }).click();
     await expect(page.getByRole("heading", { name: scoutName })).toBeVisible();
     await expect(page.getByText("* * * * * · UTC")).toBeVisible();
     const tick = await page.request.post("/api/schedules/tick");
@@ -230,7 +230,7 @@ test("a schedule fires once and a signed webhook starts a run", async ({ page, b
     await page.getByLabel("Name").fill(hookName);
     await page.getByLabel("Instructions").fill("Read the hook.");
     await page.getByLabel("Trigger").selectOption("webhook");
-    await page.getByRole("button", { name: "Create agent" }).click();
+    await page.getByRole("button", { name: "Activate" }).click();
     await expect(page.getByText(/POST \/api\/hooks\//)).toBeVisible();
     const hookPath = (await page.getByText(/POST \/api\/hooks\//).textContent())?.replace("POST ", "") ?? "";
     const body = "New posting";
@@ -279,7 +279,7 @@ test("pause and delete an agent", async ({ page, browserName }) => {
   const toggleName = named("Toggle", browserName);
   await page.getByLabel("Name").fill(toggleName);
   await page.getByLabel("Instructions").fill("Can be paused.");
-  await page.getByRole("button", { name: "Create agent" }).click();
+  await page.getByRole("button", { name: "Activate" }).click();
   await expect(page.getByRole("heading", { name: toggleName })).toBeVisible();
   if (browserName === "chromium") {
     await page.screenshot({ path: `${artifactsDir}/agent-1440.png`, fullPage: true });
@@ -313,7 +313,7 @@ test("pause-all blocks a new run", async ({ page, browserName }) => {
   await page.getByRole("link", { name: "New agent" }).first().click();
   await page.getByLabel("Name").fill(named("Paused", browserName));
   await page.getByLabel("Instructions").fill("Do not start.");
-  await page.getByRole("button", { name: "Create agent" }).click();
+  await page.getByRole("button", { name: "Activate" }).click();
   await page.getByRole("button", { name: "Run" }).click();
   await expect(page.getByText("All runs are paused.")).toBeVisible();
   await viaRail(page, "Settings");

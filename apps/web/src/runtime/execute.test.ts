@@ -249,42 +249,41 @@ describe("agent run", () => {
     expect(finished?.status).toBe("running");
   });
 
-  it("does not execute a tool whose idempotency key is already stored", async () => {
+  it("executes two lookup calls and skips a replay of the first", async () => {
     const store = createMemoryStore();
     await store.org.save({ name: "Sightform", dailyCapUsd: 25, defaultRunCapUsd: 1, traceRetentionDays: 14, paused: false });
     const { MOCK_CONNECTOR } = await import("@/mcp/mock-server");
     await store.connectors.save(MOCK_CONNECTOR);
     const agent = await store.agents.create({
-      name: "Once",
-      instructions: "Read.",
+      name: "Twice",
+      instructions: "Read twice.",
       model: { provider: "fake", model: "fake-1" },
-      tools: [{ connectorId: "mock", tool: "lookup_note" }],
-      limits: { maxSteps: 2, maxUsdPerRun: 10, maxUsdPerDay: 25 },
+      tools: [{ connectorId: "mock", tool: "lookup_note", mode: "auto" }],
+      limits: { maxSteps: 8, maxUsdPerRun: 10, maxUsdPerDay: 25 },
     });
     const run = await store.runs.create({ agentId: agent.id, agentVersion: 1, trigger: "manual", input: "Go" });
-    const now = new Date();
-    await store.runs.appendStep(run.id, {
-      kind: "tool",
-      call: {
-        connectorId: "mock",
-        tool: "lookup_note",
-        args: { id: "n1" },
-        result: { note: "already" },
-        ms: 1,
-        idempotencyKey: `${run.id}:lookup_note`,
-      },
-      startedAt: now,
-      endedAt: now,
-    });
+    const script = ["a", "b", "a", "text"] as const;
     let calls = 0;
     const model = new MockLanguageModelV3({
       provider: "fake",
       modelId: "fake-1",
       doGenerate: async () => {
+        const turn = script[calls] ?? "text";
         calls += 1;
+        if (turn === "text") {
+          return {
+            content: [{ type: "text" as const, text: "Done" }],
+            finishReason: { unified: "stop" as const, raw: undefined },
+            usage: {
+              inputTokens: { total: 1, noCache: 1, cacheRead: 0, cacheWrite: 0 },
+              outputTokens: { total: 1, text: 1, reasoning: 0 },
+            },
+            warnings: [],
+          };
+        }
         return {
-          content: [{ type: "tool-call", toolCallId: `again-${calls}`, toolName: "lookup_note", input: "{\"id\":\"n1\"}" }],
-          finishReason: { unified: "tool-calls", raw: undefined },
+          content: [{ type: "tool-call" as const, toolCallId: turn, toolName: "lookup_note", input: "{\"id\":\"n1\"}" }],
+          finishReason: { unified: "tool-calls" as const, raw: undefined },
           usage: {
             inputTokens: { total: 1, noCache: 1, cacheRead: 0, cacheWrite: 0 },
             outputTokens: { total: 1, text: 1, reasoning: 0 },
@@ -306,12 +305,144 @@ describe("agent run", () => {
       },
     };
     const finished = await executeAgentRun(run.id, { store, models });
-    expect(finished?.status).toBe("failed");
-    expect(finished?.error).toBe("Step limit reached before a final answer");
+    expect(finished?.status).toBe("succeeded");
+    expect(finished?.output).toBe("Done");
     const tools = (await store.runs.steps(run.id)).filter((step) => step.kind === "tool");
-    expect(tools).toHaveLength(1);
-    expect(tools[0]?.kind === "tool" && tools[0].call.result).toEqual({ note: "already" });
-    expect(calls).toBe(2);
+    expect(tools).toHaveLength(2);
+    expect(tools.map((step) => (step.kind === "tool" ? step.call.idempotencyKey : ""))).toEqual([`${run.id}:a`, `${run.id}:b`]);
+    expect(tools.every((step) => step.kind === "tool" && JSON.stringify(step.call.result).includes("Mock note"))).toBe(true);
+    expect(calls).toBe(4);
+  });
+
+  it("does not execute a tool whose mode is deny", async () => {
+    const store = createMemoryStore();
+    await store.org.save({ name: "Sightform", dailyCapUsd: 25, defaultRunCapUsd: 1, traceRetentionDays: 14, paused: false });
+    const agent = await store.agents.create({
+      name: "Denied",
+      instructions: "Do not read.",
+      model: { provider: "fake", model: "fake-1" },
+      tools: [{ connectorId: "mock", tool: "lookup_note", mode: "deny" }],
+      limits: { maxSteps: 4, maxUsdPerRun: 10, maxUsdPerDay: 25 },
+    });
+    const run = await store.runs.create({ agentId: agent.id, agentVersion: agent.version, trigger: "manual", input: "Go" });
+    let calls = 0;
+    const model = new MockLanguageModelV3({
+      provider: "fake",
+      modelId: "fake-1",
+      doGenerate: async () => {
+        calls += 1;
+        if (calls === 1) {
+          return {
+            content: [{ type: "tool-call" as const, toolCallId: "nope", toolName: "lookup_note", input: "{\"id\":\"n1\"}" }],
+            finishReason: { unified: "tool-calls" as const, raw: undefined },
+            usage: {
+              inputTokens: { total: 1, noCache: 1, cacheRead: 0, cacheWrite: 0 },
+              outputTokens: { total: 1, text: 1, reasoning: 0 },
+            },
+            warnings: [],
+          };
+        }
+        return mockTurn({}, { text: "Done", tokensIn: 1, tokensOut: 1 });
+      },
+    });
+    const models: ModelProvider = {
+      id: "llamacpp",
+      async getModel() {
+        return model as unknown as LanguageModel;
+      },
+      async listModels() {
+        return [];
+      },
+      price() {
+        return { inUsdPer1M: 0, outUsdPer1M: 0 };
+      },
+    };
+    const finished = await executeAgentRun(run.id, { store, models });
+    expect(finished?.status).toBe("succeeded");
+    const body = JSON.stringify(await store.runs.steps(run.id));
+    expect(body).toContain("Denied");
+    expect(body).not.toContain("Mock note");
+  });
+
+  it("stops when the agent daily cap is already spent", async () => {
+    const store = createMemoryStore();
+    await store.org.save({ name: "Sightform", dailyCapUsd: 25, defaultRunCapUsd: 1, traceRetentionDays: 14, paused: false });
+    const agent = await store.agents.create({
+      name: "Capped",
+      instructions: "Be brief.",
+      model: { provider: "fake", model: "fake-1" },
+      limits: { maxSteps: 4, maxUsdPerRun: 10, maxUsdPerDay: 1 },
+    });
+    const earlier = await store.runs.create({ agentId: agent.id, agentVersion: 1, trigger: "manual", input: "earlier" });
+    await store.runs.update(earlier.id, { status: "succeeded", costUsd: 1, endedAt: new Date() });
+    let calls = 0;
+    const model = new MockLanguageModelV3({
+      provider: "fake",
+      modelId: "fake-1",
+      doGenerate: async () => {
+        calls += 1;
+        return mockTurn({}, { text: "nope" });
+      },
+    });
+    const models: ModelProvider = {
+      id: "mock",
+      async getModel() {
+        return model as unknown as LanguageModel;
+      },
+      async listModels() {
+        return [];
+      },
+      price() {
+        return { inUsdPer1M: 1, outUsdPer1M: 1 };
+      },
+    };
+    const run = await store.runs.create({ agentId: agent.id, agentVersion: 1, trigger: "manual", input: "Go" });
+    const finished = await executeAgentRun(run.id, { store, models });
+    expect(calls).toBe(0);
+    expect(finished?.status).toBe("budget_exceeded");
+    expect(finished?.error).toMatch(/Agent daily cap/);
+  });
+
+  it("keeps a started run on the version it pinned after the draft changes", async () => {
+    const store = createMemoryStore();
+    await store.org.save({ name: "Sightform", dailyCapUsd: 25, defaultRunCapUsd: 1, traceRetentionDays: 14, paused: false });
+    const agent = await store.agents.create({
+      name: "Pinned",
+      instructions: "PINNED-INSTRUCTION",
+      model: { provider: "fake", model: "fake-1" },
+      limits: { maxSteps: 4, maxUsdPerRun: 10, maxUsdPerDay: 25 },
+    });
+    const pinned = await store.versions.get(agent.publishedVersionId ?? "");
+    expect(pinned?.instructions).toBe("PINNED-INSTRUCTION");
+    const run = await store.runs.create({ agentId: agent.id, agentVersion: agent.version, trigger: "manual", input: "Go" });
+    expect(run.agentVersionId).toBe(pinned?.id);
+    await store.agents.update(agent.id, { instructions: "EDITED-INSTRUCTION" });
+    expect((await store.versions.get(pinned?.id ?? ""))?.instructions).toBe("PINNED-INSTRUCTION");
+    let seen = "";
+    const model = new MockLanguageModelV3({
+      provider: "fake",
+      modelId: "fake-1",
+      doGenerate: async (options) => {
+        seen = JSON.stringify(options.prompt);
+        return mockTurn(options, { text: "Done" });
+      },
+    });
+    const models: ModelProvider = {
+      id: "llamacpp",
+      async getModel() {
+        return model as unknown as LanguageModel;
+      },
+      async listModels() {
+        return [];
+      },
+      price() {
+        return { inUsdPer1M: 0, outUsdPer1M: 0 };
+      },
+    };
+    const finished = await executeAgentRun(run.id, { store, models });
+    expect(finished?.status).toBe("succeeded");
+    expect(seen).toContain("PINNED-INSTRUCTION");
+    expect(seen).not.toContain("EDITED-INSTRUCTION");
   });
 });
 

@@ -8,9 +8,10 @@ import { drizzle as drizzlePglite } from "drizzle-orm/pglite";
 import { Pool } from "pg";
 import { hashPassword, verifyPassword } from "@/domain/password";
 import { DEFAULT_APPROVAL } from "@/domain/types";
-import type { Agent, Approval, Connector, Org, Role, Run, RunStatus, RunTrigger, Step, StepDraft, User } from "@/domain/types";
+import type { Agent, AgentVersion, Approval, Connector, Org, Role, Run, RunStatus, RunTrigger, Step, StepDraft, User } from "@/domain/types";
 import type { NewAgent, NewRun, RunPatch, Store } from "@/seams/store";
-import { SCHEMA_SQL, agentsTable, approvalsTable, connectorsTable, orgTable, runsTable, stepsTable, usersTable, webhookReceiptsTable } from "./schema";
+import { SCHEMA_SQL, agentVersionsTable, agentsTable, approvalsTable, connectorsTable, orgTable, runsTable, stepsTable, usersTable, webhookReceiptsTable } from "./schema";
+import { snapshotAgent } from "./version-snapshot";
 
 type DB = NodePgDatabase<typeof import("./schema")>;
 
@@ -128,12 +129,15 @@ function buildStore(db: DB): Store {
           maxUsdPerRun: input.limits.maxUsdPerRun,
           maxUsdPerDay: input.limits.maxUsdPerDay,
           status: input.status ?? "active",
-          version: 1,
+          version: 0,
+          publishedVersionId: null,
           createdAt: now,
           updatedAt: now,
         };
         await db.insert(agentsTable).values(row);
-        return toAgent(row);
+        const agent = toAgent(row);
+        if (agent.status === "draft") return agent;
+        return publishVersion(db, agent, 1, now, agent.status);
       },
       async update(id, patch) {
         const current = await this.get(id);
@@ -158,10 +162,18 @@ function buildStore(db: DB): Store {
             maxUsdPerDay: next.limits.maxUsdPerDay,
             status: next.status,
             toolGrants: next.tools,
+            triggers: next.triggers,
             updatedAt: next.updatedAt,
           })
           .where(eq(agentsTable.id, id));
         return next;
+      },
+      async activate(id) {
+        const current = await this.get(id);
+        if (!current) throw new Error(`Agent ${id} not found`);
+        const existing = await db.select({ version: agentVersionsTable.version }).from(agentVersionsTable).where(eq(agentVersionsTable.agentId, id));
+        const nextNumber = existing.reduce((max, row) => Math.max(max, row.version), 0) + 1;
+        return publishVersion(db, current, nextNumber, new Date(), "active");
       },
       async delete(id) {
         const [existing] = await db.select({ id: agentsTable.id }).from(agentsTable).where(eq(agentsTable.id, id)).limit(1);
@@ -182,10 +194,13 @@ function buildStore(db: DB): Store {
         return row ? toRun(row) : null;
       },
       async create(input: NewRun) {
+        const agent = await db.select().from(agentsTable).where(eq(agentsTable.id, input.agentId)).limit(1);
+        const published = agent[0];
         const row = {
           id: randomUUID(),
           agentId: input.agentId,
-          agentVersion: input.agentVersion,
+          agentVersion: input.agentVersion || published?.version || 1,
+          agentVersionId: input.agentVersionId ?? published?.publishedVersionId ?? null,
           trigger: input.trigger,
           input: input.input,
           output: null,
@@ -337,6 +352,16 @@ function buildStore(db: DB): Store {
         return toApproval({ ...current, status: decision.status, decidedBy: decision.userId ?? current.decidedBy, decidedAt, comment });
       },
     },
+    versions: {
+      async get(id) {
+        const [row] = await db.select().from(agentVersionsTable).where(eq(agentVersionsTable.id, id)).limit(1);
+        return row ? toVersion(row) : null;
+      },
+      async forAgent(agentId) {
+        const rows = await db.select().from(agentVersionsTable).where(eq(agentVersionsTable.agentId, agentId)).orderBy(asc(agentVersionsTable.version));
+        return rows.map(toVersion);
+      },
+    },
     webhooks: {
       async claim(agentId, signature, seenAt) {
         const [existing] = await db
@@ -380,9 +405,49 @@ function toAgent(row: typeof agentsTable.$inferSelect): Agent {
     limits: { maxSteps: row.maxSteps, maxUsdPerRun: row.maxUsdPerRun, maxUsdPerDay: row.maxUsdPerDay },
     status: row.status,
     version: row.version,
+    publishedVersionId: row.publishedVersionId ?? undefined,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
   };
+}
+
+function toVersion(row: typeof agentVersionsTable.$inferSelect): AgentVersion {
+  return {
+    id: row.id,
+    agentId: row.agentId,
+    version: row.version,
+    instructions: row.instructions,
+    model: { provider: row.modelProvider, model: row.modelName },
+    tools: row.toolGrants,
+    triggers: row.triggers,
+    approval: row.approvalPolicy,
+    limits: { maxSteps: row.maxSteps, maxUsdPerRun: row.maxUsdPerRun, maxUsdPerDay: row.maxUsdPerDay },
+    createdAt: row.createdAt,
+  };
+}
+
+async function publishVersion(db: DB, agent: Agent, version: number, now: Date, status: Agent["status"]): Promise<Agent> {
+  const snapshot = snapshotAgent(agent, version, now);
+  await db.insert(agentVersionsTable).values({
+    id: snapshot.id,
+    agentId: snapshot.agentId,
+    version: snapshot.version,
+    instructions: snapshot.instructions,
+    modelProvider: snapshot.model.provider,
+    modelName: snapshot.model.model,
+    toolGrants: snapshot.tools,
+    triggers: snapshot.triggers,
+    approvalPolicy: snapshot.approval,
+    maxSteps: snapshot.limits.maxSteps,
+    maxUsdPerRun: snapshot.limits.maxUsdPerRun,
+    maxUsdPerDay: snapshot.limits.maxUsdPerDay,
+    createdAt: snapshot.createdAt,
+  });
+  await db
+    .update(agentsTable)
+    .set({ version: snapshot.version, publishedVersionId: snapshot.id, status, updatedAt: now })
+    .where(eq(agentsTable.id, agent.id));
+  return { ...agent, version: snapshot.version, publishedVersionId: snapshot.id, status, updatedAt: now };
 }
 
 function toConnector(row: typeof connectorsTable.$inferSelect): Connector {
@@ -419,6 +484,7 @@ function toRun(row: {
   id: string;
   agentId: string;
   agentVersion: number;
+  agentVersionId?: string | null;
   trigger: string;
   input: string;
   output: string | null;
@@ -435,6 +501,7 @@ function toRun(row: {
     id: row.id,
     agentId: row.agentId,
     agentVersion: row.agentVersion,
+    agentVersionId: row.agentVersionId ?? undefined,
     trigger: row.trigger as RunTrigger,
     input: row.input,
     output: row.output ?? undefined,
@@ -469,7 +536,7 @@ function payloadOf(draft: StepDraft): Record<string, unknown> {
     return { model: draft.model, tokensIn: draft.tokensIn, tokensOut: draft.tokensOut, costUsd: draft.costUsd, text: draft.text, ms: draft.ms };
   }
   if (draft.kind === "tool") return { call: draft.call };
-  if (draft.kind === "approval") return { approvalId: draft.approvalId };
+  if (draft.kind === "approval") return { approvalId: draft.approvalId, toolCallId: draft.toolCallId };
   return { message: draft.message, ms: draft.ms };
 }
 

@@ -111,6 +111,7 @@ The audit script is the one shipped with the UI kit. It needs the app running an
 | `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` | empty | Full traces URL if you set that instead of the base. |
 | `OTEL_SDK_DISABLED` | `0` | `1` skips registering a tracer (trace ids collapse to zeros). |
 | `MOCK_MODEL_DELAY_MS` | `0` | Pause inside the mock model so the timeline can update on screen. |
+| `RUN_STALE_MS` | `900000` | Mark a `running` run failed when no step is newer than this. Default is 15 minutes. |
 | `E2E_BASE_URL` | unset | When set, Playwright uses this origin and does not start its own server. |
 | `E2E_ARTIFACTS_DIR` | `/opt/cursor/artifacts` | Where Playwright writes screenshots and the recording. |
 
@@ -144,7 +145,7 @@ Tests and Playwright set `MODEL_PROVIDER=mock`, so the suite never needs a live 
 
 Code lives in `apps/web/src/seams`. The agent runtime (`src/runtime/execute.ts`) does not import a vendor SDK.
 
-1. **ModelProvider** (`model.ts`). `llamacpp` is a thin wrapper on the OpenAI-compatible client (`LLAMACPP_BASE_URL`, dummy key, optional `LLAMACPP_MODEL`). `mock` emits lookup_note, delete_note, then send_note when tools are offered, and a fixed answer after that. `openai-compat` uses the same client with `MODEL_BASE_URL` and `model/api-key`. `azure` uses that client with `AZURE_OPENAI_BASE_URL`. `gemini` uses the AI SDK Google client and the same secret ref. The runtime passes granted tools into `generateText` for every provider. `price()` is a hand-set table, not a live feed. Local llama.cpp is priced at $0.
+1. **ModelProvider** (`model.ts`). `llamacpp` is a thin wrapper on the OpenAI-compatible client (`LLAMACPP_BASE_URL`, dummy key, optional `LLAMACPP_MODEL`). `mock` emits lookup_note, delete_note, then send_note when tools are offered, and a fixed answer after that. `openai-compat` uses the same client with `MODEL_BASE_URL` and `model/api-key`. `azure` uses that client with `AZURE_OPENAI_BASE_URL`. `gemini` uses the AI SDK Google client and the same secret ref. The runtime passes granted tools into `generateText` for every provider. Each tool call is keyed by `runId:toolCallId`, so a retry of the same call does not run twice and a later call of the same tool does. Activate stores an immutable agent version; a run executes that snapshot. A minute cron marks runs that stay `running` with no newer step as failed (`RUN_STALE_MS`). `price()` is a hand-set table, not a live feed. Local llama.cpp is priced at $0.
 2. **AuthProvider** (`auth.ts`). Local email and password. The cookie holds a user id. The role is read from the Store on every request. Mounted at `/api/auth/*`.
 3. **Store** (`store.ts`, adapter in `src/db/postgres-store.ts`). Repository interface. Drizzle and row types stay inside the adapter. v0 is Postgres only: a bundled container or any Postgres URL. PGlite is the no-Docker path and speaks the same schema.
 4. **SecretStore** (`secrets.ts`). `env` maps `model/api-key` to `MODEL_API_KEY`, `connector/mock` to `MOCK_CONNECTOR_SECRET`, and `webhook/signing` to `WEBHOOK_SIGNING_SECRET`. `vault` reads HashiCorp KV v2 at `VAULT_ADDR` (`secret/data/<ref>`, field `value`) with `VAULT_TOKEN`. Callers pass a `{ key }` ref. The UI shows set or not set, never the value. The gateway reads the connector secret at call time and strips the value if it would otherwise land in a step.

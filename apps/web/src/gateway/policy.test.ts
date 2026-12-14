@@ -21,6 +21,44 @@ describe("MCP gateway", () => {
     expect(gateTool({ grants, connectorId: "mock", tool: "send_note", effect: "send", approved: true })).toBe("allow");
   });
 
+  it("uses deny over approve over auto, and an explicit mode over the name default", () => {
+    const read = { connectorId: "mock", tool: "lookup_note", mode: "auto" as const };
+    const send = { connectorId: "mock", tool: "send_note", mode: "auto" as const };
+    expect(gateTool({ grants: [read], connectorId: "mock", tool: "lookup_note", effect: "read", approved: false, policy: { default: "approve-all", overrides: {}, expiresAfterHours: 24 } })).toBe("allow");
+    expect(gateTool({ grants: [{ connectorId: "mock", tool: "lookup_note" }], connectorId: "mock", tool: "lookup_note", effect: "read", approved: false, policy: { default: "approve-all", overrides: {}, expiresAfterHours: 24 } })).toBe("needs_approval");
+    expect(gateTool({ grants: [send], connectorId: "mock", tool: "send_note", effect: "send", approved: false })).toBe("allow");
+    expect(
+      gateTool({
+        grants: [read],
+        connectorId: "mock",
+        tool: "lookup_note",
+        effect: "read",
+        approved: false,
+        policy: { default: "auto-reads", overrides: { lookup_note: "deny" }, expiresAfterHours: 24 },
+      }),
+    ).toBe("deny");
+    expect(
+      gateTool({
+        grants: [{ connectorId: "mock", tool: "lookup_note", mode: "approve" }],
+        connectorId: "mock",
+        tool: "lookup_note",
+        effect: "read",
+        approved: false,
+        policy: { default: "auto-reads", overrides: { lookup_note: "auto" }, expiresAfterHours: 24 },
+      }),
+    ).toBe("needs_approval");
+    expect(
+      gateTool({
+        grants: [{ connectorId: "mock", tool: "lookup_note", mode: "deny" }],
+        connectorId: "mock",
+        tool: "lookup_note",
+        effect: "read",
+        approved: true,
+        policy: { default: "auto-reads", overrides: { lookup_note: "auto" }, expiresAfterHours: 24 },
+      }),
+    ).toBe("deny");
+  });
+
   it("waits on a pending approval and does not repeat a finished tool", () => {
     expect(nextDemoAction([])).toEqual({ type: "call", tool: "lookup_note" });
     expect(nextDemoAction([{ kind: "tool", tool: "lookup_note" }])).toEqual({ type: "call", tool: "delete_note" });

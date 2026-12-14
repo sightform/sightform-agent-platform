@@ -1,9 +1,11 @@
-import type { ToolGrant } from "@/domain/types";
+import { DEFAULT_APPROVAL, type ApprovalPolicy, type GrantMode, type ToolGrant } from "@/domain/types";
 
 export type ToolEffect = "read" | "send" | "spend" | "delete";
 export type GateDecision = "deny" | "allow" | "needs_approval";
 
-/** Send, spend, and delete need a person. Everything else is a read. */
+const MODE_RANK: Record<GrantMode, number> = { auto: 0, approve: 1, deny: 2 };
+
+/** Send, spend, and delete need a person unless a grant mode says otherwise. Everything else is a read. */
 export function toolEffect(name: string): ToolEffect {
   const tool = name.toLowerCase();
   if (tool.includes("send")) return "send";
@@ -12,16 +14,36 @@ export function toolEffect(name: string): ToolEffect {
   return "read";
 }
 
+function stricter(left: GrantMode, right: GrantMode): GrantMode {
+  return MODE_RANK[left] >= MODE_RANK[right] ? left : right;
+}
+
+/** Used only when the grant has no explicit mode. Reads are auto. Send, spend, and delete approve. */
+export function inferredMode(effect: ToolEffect, policy: ApprovalPolicy): GrantMode {
+  if (policy.default === "approve-all") return "approve";
+  return effect === "read" ? "auto" : "approve";
+}
+
+/**
+ * Not granted is deny. An explicit mode is the grant. A policy override can only tighten it
+ * (deny over approve over auto). Name inference fills in when the grant has no mode.
+ */
 export function gateTool(input: {
   grants: ToolGrant[];
   connectorId: string;
   tool: string;
   effect: ToolEffect;
   approved: boolean;
+  policy?: ApprovalPolicy;
 }): GateDecision {
-  const granted = input.grants.some((grant) => grant.connectorId === input.connectorId && grant.tool === input.tool);
-  if (!granted) return "deny";
-  if (input.effect !== "read" && !input.approved) return "needs_approval";
+  const grant = input.grants.find((item) => item.connectorId === input.connectorId && item.tool === input.tool);
+  if (!grant) return "deny";
+  const policy = input.policy ?? DEFAULT_APPROVAL;
+  const override = policy.overrides[`${input.connectorId}/${input.tool}`] ?? policy.overrides[input.tool];
+  const fallback = inferredMode(input.effect, policy);
+  const mode = grant.mode ? (override ? stricter(grant.mode, override) : grant.mode) : override ? stricter(override, fallback) : fallback;
+  if (mode === "deny") return "deny";
+  if (mode === "approve" && !input.approved) return "needs_approval";
   return "allow";
 }
 

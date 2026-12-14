@@ -1,8 +1,8 @@
 "use server";
 
 import { redirect } from "next/navigation";
-import { dailyCapMessage, dailyCapReached } from "@/domain/cost";
-import { canApprove, canWrite, DEFAULT_MAX_STEPS, PAUSE_ALL_MESSAGE, type ModelRef, type Trigger } from "@/domain/types";
+import { agentDailyCapMessage, dailyCapMessage, dailyCapReached } from "@/domain/cost";
+import { canApprove, canWrite, DEFAULT_MAX_STEPS, PAUSE_ALL_MESSAGE, type GrantMode, type ModelRef, type ToolGrant, type Trigger } from "@/domain/types";
 import { cronValid } from "@/triggers/schedule";
 import { WEBHOOK_SECRET_REF } from "@/triggers/webhook";
 import { getEngine, getModels, getStore } from "@/server/container";
@@ -47,12 +47,35 @@ function parseTrigger(formData: FormData): Trigger | string {
   return "Pick a trigger.";
 }
 
-function formError(name: string, instructions: string, model: ModelRef | null, runCap: number): string | null {
+function formError(name: string, instructions: string, model: ModelRef | null, runCap: number, maxSteps: number): string | null {
   if (!name || name.length > 80) return "Name is required (80 characters max).";
   if (!instructions || instructions.length > 8000) return "Instructions are required.";
   if (!model) return "Pick a model.";
   if (!Number.isFinite(runCap) || runCap <= 0 || runCap > 100000) return "Run cap must be a positive USD amount.";
+  if (!Number.isInteger(maxSteps) || maxSteps < 1 || maxSteps > 100) return "Max steps must be a whole number from 1 to 100.";
   return null;
+}
+
+function parseSteps(value: FormDataEntryValue | null): number {
+  if (value == null || value === "") return DEFAULT_MAX_STEPS;
+  return Number(value);
+}
+
+function parseGrants(formData: FormData): ToolGrant[] {
+  const modes = new Set<GrantMode>(["auto", "approve", "deny"]);
+  return formData.getAll("grantMode").map(String).flatMap((value) => {
+    const colon = value.lastIndexOf(":");
+    if (colon <= 0) return [];
+    const mode = value.slice(colon + 1);
+    const pair = value.slice(0, colon);
+    const slash = pair.indexOf("/");
+    if (slash <= 0 || slash === pair.length - 1) return [];
+    const connectorId = pair.slice(0, slash);
+    const tool = pair.slice(slash + 1);
+    if (mode === "inherit") return [{ connectorId, tool }];
+    if (!modes.has(mode as GrantMode)) return [];
+    return [{ connectorId, tool, mode: mode as GrantMode }];
+  });
 }
 
 export async function createAgentAction(formData: FormData): Promise<void> {
@@ -63,8 +86,9 @@ export async function createAgentAction(formData: FormData): Promise<void> {
   const instructions = String(formData.get("instructions") ?? "").trim();
   const model = parseModel(String(formData.get("model") ?? ""));
   const runCap = Number(formData.get("runCapUsd"));
+  const maxSteps = parseSteps(formData.get("maxSteps"));
   const trigger = parseTrigger(formData);
-  const error = formError(name, instructions, model, runCap) ?? (typeof trigger === "string" ? trigger : null);
+  const error = formError(name, instructions, model, runCap, maxSteps) ?? (typeof trigger === "string" ? trigger : null);
   const availability = model ? await allowed(model) : "Pick a model.";
   if (error || !model || typeof trigger === "string" || availability !== true) {
     const message = error ?? (typeof availability === "string" ? availability : "That model is not available.");
@@ -72,22 +96,15 @@ export async function createAgentAction(formData: FormData): Promise<void> {
   }
   const store = await getStore();
   const org = await store.org.get();
-  const tools = formData
-    .getAll("grant")
-    .map(String)
-    .flatMap((value) => {
-      const slash = value.indexOf("/");
-      if (slash <= 0 || slash === value.length - 1) return [];
-      return [{ connectorId: value.slice(0, slash), tool: value.slice(slash + 1) }];
-    });
+  const activate = formData.get("intent") === "activate";
   const agent = await store.agents.create({
     name,
     instructions,
     model,
-    status: "active",
-    tools,
+    status: activate ? "active" : "draft",
+    tools: parseGrants(formData),
     triggers: [trigger],
-    limits: { maxSteps: DEFAULT_MAX_STEPS, maxUsdPerRun: runCap, maxUsdPerDay: org?.dailyCapUsd ?? 25 },
+    limits: { maxSteps, maxUsdPerRun: runCap, maxUsdPerDay: org?.dailyCapUsd ?? 25 },
   });
   redirect(`/agents/${agent.id}`);
 }
@@ -101,22 +118,24 @@ export async function updateAgentAction(formData: FormData): Promise<void> {
   const instructions = String(formData.get("instructions") ?? "").trim();
   const model = parseModel(String(formData.get("model") ?? ""));
   const runCap = Number(formData.get("runCapUsd"));
-  const error = formError(name, instructions, model, runCap);
+  const maxSteps = parseSteps(formData.get("maxSteps"));
+  const error = formError(name, instructions, model, runCap, maxSteps);
   const availability = model ? await allowed(model) : "Pick a model.";
   if (error || !model || availability !== true) {
     const message = error ?? (typeof availability === "string" ? availability : "That model is not available.");
     redirect(`/agents/${id}?error=${encodeURIComponent(message)}`);
   }
   const store = await getStore();
-  const org = await store.org.get();
   const current = await store.agents.get(id);
   if (!current) redirect("/agents");
   await store.agents.update(id, {
     name,
     instructions,
     model,
-    limits: { ...current.limits, maxUsdPerRun: runCap, maxUsdPerDay: org?.dailyCapUsd ?? current.limits.maxUsdPerDay },
+    tools: parseGrants(formData),
+    limits: { ...current.limits, maxSteps, maxUsdPerRun: runCap },
   });
+  if (formData.get("intent") === "activate") await store.agents.activate(id);
   redirect(`/agents/${id}?saved=1`);
 }
 
@@ -158,6 +177,9 @@ export async function runAgentAction(formData: FormData): Promise<void> {
   const store = await getStore();
   const agent = await store.agents.get(agentId);
   if (!agent) redirect("/agents");
+  if (agent.status === "draft" || !agent.publishedVersionId) {
+    redirect(`/agents/${agentId}?error=${encodeURIComponent("Activate the agent before running it.")}`);
+  }
   if (agent.status === "paused") redirect(`/agents/${agentId}?error=${encodeURIComponent("This agent is paused.")}`);
   const org = await store.org.get();
   if (org?.paused) redirect(`/agents/${agentId}?error=${encodeURIComponent(PAUSE_ALL_MESSAGE)}`);
@@ -165,7 +187,19 @@ export async function runAgentAction(formData: FormData): Promise<void> {
   if (org && dailyCapReached(spentToday, org.dailyCapUsd)) {
     redirect(`/agents/${agentId}?error=${encodeURIComponent(dailyCapMessage(spentToday, org.dailyCapUsd))}`);
   }
-  const run = await store.runs.create({ agentId: agent.id, agentVersion: agent.version, trigger: "manual", input });
+  const spentAgent = await store.runs.spendToday(agent.id);
+  const published = await store.versions.get(agent.publishedVersionId);
+  const agentCap = published?.limits.maxUsdPerDay ?? agent.limits.maxUsdPerDay;
+  if (dailyCapReached(spentAgent, agentCap)) {
+    redirect(`/agents/${agentId}?error=${encodeURIComponent(agentDailyCapMessage(spentAgent, agentCap))}`);
+  }
+  const run = await store.runs.create({
+    agentId: agent.id,
+    agentVersion: published?.version ?? agent.version,
+    agentVersionId: published?.id ?? agent.publishedVersionId,
+    trigger: "manual",
+    input,
+  });
   await getEngine().enqueue(run.id);
   redirect(`/runs/${run.id}`);
 }

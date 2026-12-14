@@ -293,4 +293,75 @@ describe("M2 approval migration", () => {
     const row = (await opened.store.approvals.list()).find((item) => item.id === "future");
     expect(row?.createdAt.toISOString()).toBe("2026-02-02T09:00:00.000Z");
   });
+
+  it("backfills version 1 and pins existing runs to it", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "sf-version-backfill-"));
+    const lite = new PGlite(dir);
+    await lite.exec(`
+      CREATE TABLE agents (
+        id text PRIMARY KEY,
+        name text NOT NULL,
+        description text NOT NULL,
+        instructions text NOT NULL,
+        model_provider text NOT NULL,
+        model_name text NOT NULL,
+        tool_grants jsonb NOT NULL,
+        triggers jsonb NOT NULL,
+        approval_policy jsonb NOT NULL,
+        max_steps integer NOT NULL,
+        max_usd_per_run double precision NOT NULL,
+        max_usd_per_day double precision NOT NULL,
+        status text NOT NULL,
+        version integer NOT NULL,
+        created_at timestamptz NOT NULL,
+        updated_at timestamptz NOT NULL
+      )
+    `);
+    await lite.exec(`
+      INSERT INTO agents (
+        id, name, description, instructions, model_provider, model_name, tool_grants, triggers, approval_policy,
+        max_steps, max_usd_per_run, max_usd_per_day, status, version, created_at, updated_at
+      ) VALUES (
+        'agent-old', 'Scout', '', 'OLD-INSTRUCTIONS', 'mock', 'mock-small', '[]', '[{"kind":"manual"}]',
+        '{"default":"auto-reads","overrides":{},"expiresAfterHours":24}',
+        8, 1, 25, 'active', 1, '2026-01-01T00:00:00Z', '2026-01-02T00:00:00Z'
+      )
+    `);
+    await lite.exec(`
+      CREATE TABLE runs (
+        id text PRIMARY KEY,
+        agent_id text NOT NULL,
+        agent_version integer NOT NULL,
+        trigger text NOT NULL,
+        input text NOT NULL,
+        output text,
+        status text NOT NULL,
+        started_at timestamptz NOT NULL,
+        ended_at timestamptz,
+        cost_usd double precision NOT NULL,
+        tokens_in integer NOT NULL,
+        tokens_out integer NOT NULL,
+        trace_id text NOT NULL,
+        error text
+      )
+    `);
+    await lite.exec(`
+      INSERT INTO runs (id, agent_id, agent_version, trigger, input, status, started_at, cost_usd, tokens_in, tokens_out, trace_id)
+      VALUES ('run-old', 'agent-old', 1, 'manual', 'Go', 'succeeded', '2026-01-03T00:00:00Z', 0, 0, 0, 'abc')
+    `);
+    await lite.close();
+    const opened = await createPostgresStore(`pglite:${dir}`);
+    closers.push(async () => {
+      await opened.close();
+      await rm(dir, { recursive: true, force: true });
+    });
+    const agent = await opened.store.agents.get("agent-old");
+    const versions = await opened.store.versions.forAgent("agent-old");
+    expect(versions).toHaveLength(1);
+    expect(versions[0]).toMatchObject({ version: 1, instructions: "OLD-INSTRUCTIONS", id: "agent-old-v1" });
+    expect(agent?.publishedVersionId).toBe("agent-old-v1");
+    const run = await opened.store.runs.get("run-old");
+    expect(run?.agentVersionId).toBe("agent-old-v1");
+    expect(run?.agentVersion).toBe(1);
+  });
 });

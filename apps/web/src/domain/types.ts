@@ -25,7 +25,9 @@ export interface Session {
 export type ModelRef = { provider: string; model: string };
 export type SecretRef = { key: string };
 
-export type ToolGrant = { connectorId: ID; tool: string };
+export type GrantMode = "auto" | "approve" | "deny";
+
+export type ToolGrant = { connectorId: ID; tool: string; mode?: GrantMode };
 
 export interface ConnectorTool {
   name: string;
@@ -79,6 +81,20 @@ export interface AgentLimits {
   maxUsdPerDay: number;
 }
 
+/** Immutable snapshot written by Activate. Runs execute this, not the editable draft. */
+export interface AgentVersion {
+  id: ID;
+  agentId: ID;
+  version: number;
+  instructions: string;
+  model: ModelRef;
+  tools: ToolGrant[];
+  triggers: Trigger[];
+  approval: ApprovalPolicy;
+  limits: AgentLimits;
+  createdAt: Date;
+}
+
 export interface Agent {
   id: ID;
   name: string;
@@ -90,7 +106,9 @@ export interface Agent {
   approval: ApprovalPolicy;
   limits: AgentLimits;
   status: AgentStatus;
+  /** Published version number. 0 until the first Activate. */
   version: number;
+  publishedVersionId?: ID;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -110,6 +128,7 @@ export interface Run {
   id: ID;
   agentId: ID;
   agentVersion: number;
+  agentVersionId?: ID;
   trigger: RunTrigger;
   input: string;
   output?: string;
@@ -163,6 +182,7 @@ export type Step =
       idx: number;
       kind: "approval";
       approvalId: ID;
+      toolCallId?: string;
       startedAt: Date;
       endedAt: Date;
     }

@@ -55,4 +55,16 @@ export const scheduleTick = inngest.createFunction(
     }),
 );
 
-export const functions = [runAgent, scheduleTick];
+export const staleSweep = inngest.createFunction(
+  { id: "stale-run-sweep" },
+  { cron: "* * * * *" },
+  async ({ step }) =>
+    step.run("sweep", async () => {
+      const { sweepStaleRuns } = await import("@/runtime/stale");
+      const { getStore } = await import("@/server/container");
+      const failed = await sweepStaleRuns(await getStore());
+      return { failed: failed.length };
+    }),
+);
+
+export const functions = [runAgent, scheduleTick, staleSweep];

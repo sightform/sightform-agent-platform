@@ -1,19 +1,20 @@
 import { generateText, jsonSchema, tool, type ModelMessage, type ToolSet } from "ai";
 import { trace, type Span, SpanStatusCode } from "@opentelemetry/api";
-import { budgetDecision, costUsd, dailyCapMessage, dailyCapReached, estimateCallUsd, sumStepCosts } from "@/domain/cost";
+import { agentDailyCapMessage, budgetDecision, costUsd, dailyCapMessage, dailyCapReached, estimateCallUsd, sumStepCosts } from "@/domain/cost";
 import {
   APPROVAL_REJECTED_MESSAGE,
   APPROVAL_TIMEOUT_MESSAGE,
   PAUSE_ALL_MESSAGE,
+  type AgentVersion,
   type Approval,
   type Run,
-  type Step,
   type ToolCall,
   type ToolGrant,
 } from "@/domain/types";
 import { gateTool, redactSecret, toolEffect } from "@/gateway/policy";
 import { callMockTool, MOCK_CONNECTOR, MOCK_CONNECTOR_ID } from "@/mcp/mock-server";
 import { approvalTimeoutMs, outcomeFromWait, type WaitEvent } from "@/runtime/approval-wait";
+import { sweepStaleRuns } from "@/runtime/stale";
 import type { ModelProvider } from "@/seams/model";
 import type { SecretStore } from "@/seams/secrets";
 import type { Store } from "@/seams/store";
@@ -66,13 +67,14 @@ async function resolveDeps(deps?: Partial<ExecuteDeps>): Promise<ExecuteDeps> {
 
 async function runLoop(runId: string, deps: ExecuteDeps, span: Span): Promise<Run | null> {
   const { store, models } = deps;
+  await sweepStaleRuns(store);
   const claimed = await store.runs.claim(runId);
   if (!claimed) return store.runs.get(runId);
 
   let run = await store.runs.update(claimed.id, { traceId: span.spanContext().traceId });
-  const agent = await store.agents.get(run.agentId);
-  if (!agent) return fail(store, run.id, "Agent not found");
-  if (agent.limits.maxSteps < 1) return fail(store, run.id, "This agent allows no steps.");
+  const snapshot = run.agentVersionId ? await store.versions.get(run.agentVersionId) : null;
+  if (!snapshot) return fail(store, run.id, "Agent version not found");
+  if (snapshot.limits.maxSteps < 1) return fail(store, run.id, "This agent allows no steps.");
 
   const org = await store.org.get();
   if (org?.paused) return stopForPause(store, run.id);
@@ -80,27 +82,31 @@ async function runLoop(runId: string, deps: ExecuteDeps, span: Span): Promise<Ru
   if (org && dailyCapReached(spentToday, org.dailyCapUsd)) {
     return stopForDailyCap(store, run.id, dailyCapMessage(spentToday, org.dailyCapUsd));
   }
+  const spentAgent = await store.runs.spendToday(run.agentId);
+  if (dailyCapReached(spentAgent, snapshot.limits.maxUsdPerDay)) {
+    return stopForDailyCap(store, run.id, agentDailyCapMessage(spentAgent, snapshot.limits.maxUsdPerDay));
+  }
 
   let model;
   try {
-    model = await models.getModel(agent.model);
+    model = await models.getModel(snapshot.model);
   } catch (error) {
     const message = error instanceof Error ? error.message : "Model call failed";
     return fail(store, run.id, message);
   }
-  const price = models.price(agent.model);
-  const estimate = estimateCallUsd(agent.instructions.length + run.input.length, MAX_OUTPUT_TOKENS, price);
-  const tools = toolsFor(agent.tools);
+  const price = models.price(snapshot.model);
+  const estimate = estimateCallUsd(snapshot.instructions.length + run.input.length, MAX_OUTPUT_TOKENS, price);
+  const tools = toolsFor(snapshot.tools);
   const secrets = deps.secrets;
   const waitMode = deps.wait ?? (process.env.RUN_ENGINE === "inngest" ? "return" : "poll");
-  const timeoutMs = deps.timeoutMs ?? approvalTimeoutMs(agent.approval.expiresAfterHours);
+  const timeoutMs = deps.timeoutMs ?? approvalTimeoutMs(snapshot.approval.expiresAfterHours);
 
-  for (let step = 0; step < agent.limits.maxSteps; step += 1) {
+  for (let step = 0; step < snapshot.limits.maxSteps; step += 1) {
     if ((await store.org.get())?.paused) return stopForPause(store, run.id);
-    if (budgetDecision(run.costUsd, agent.limits.maxUsdPerRun, estimate) === "budget_exceeded") {
+    if (budgetDecision(run.costUsd, snapshot.limits.maxUsdPerRun, estimate) === "budget_exceeded") {
       return stopForBudget(store, run.id, run.costUsd);
     }
-    await executeApprovedTools(store, secrets, run.id, agent.tools);
+    await executeApprovedTools(store, secrets, run.id, snapshot);
 
     const approvals = await store.approvals.forRun(run.id);
     const messages = await history(store, run, approvals);
@@ -115,7 +121,7 @@ async function runLoop(runId: string, deps: ExecuteDeps, span: Span): Promise<Ru
       try {
         const result = await generateText({
           model,
-          system: agent.instructions,
+          system: snapshot.instructions,
           messages,
           maxOutputTokens: MAX_OUTPUT_TOKENS,
           ...(Object.keys(tools).length > 0 ? { tools } : {}),
@@ -132,7 +138,7 @@ async function runLoop(runId: string, deps: ExecuteDeps, span: Span): Promise<Ru
       const stepCost = costUsd(tokensIn, tokensOut, price);
       await store.runs.appendStep(run.id, {
         kind: "llm",
-        model: agent.model,
+        model: snapshot.model,
         tokensIn,
         tokensOut,
         costUsd: stepCost,
@@ -147,7 +153,7 @@ async function runLoop(runId: string, deps: ExecuteDeps, span: Span): Promise<Ru
         tokensIn: run.tokensIn + tokensIn,
         tokensOut: run.tokensOut + tokensOut,
       });
-      const over = spent > agent.limits.maxUsdPerRun + 1e-9;
+      const over = spent > snapshot.limits.maxUsdPerRun + 1e-9;
       if (calls.length === 0 || over) {
         return store.runs.update(run.id, {
           status: over ? "budget_exceeded" : "succeeded",
@@ -158,14 +164,14 @@ async function runLoop(runId: string, deps: ExecuteDeps, span: Span): Promise<Ru
       }
 
       for (const call of calls) {
-        const outcome = await settleToolCall(store, secrets, run.id, agent.tools, call, timeoutMs);
+        const outcome = await settleToolCall(store, secrets, run.id, snapshot, call, timeoutMs);
         if (outcome !== "waiting") continue;
         if (waitMode === "return") return store.runs.get(run.id);
         const pending = (await store.approvals.forRun(run.id)).find((item) => item.status === "pending");
         if (!pending) continue;
         const denied = await holdForDecision(store, run.id, pending.id, pending.expiresAt.getTime() - Date.now());
         if (denied) return denied;
-        await executeApprovedTools(store, secrets, run.id, agent.tools);
+        await executeApprovedTools(store, secrets, run.id, snapshot);
       }
     } catch (error) {
       const message = error instanceof Error ? error.message : "Model call failed";
@@ -193,7 +199,7 @@ interface ToolRequest {
 function toolsFor(grants: ToolGrant[]): ToolSet {
   const tools: ToolSet = {};
   for (const grant of grants) {
-    if (grant.connectorId !== MOCK_CONNECTOR_ID || tools[grant.tool]) continue;
+    if (grant.mode === "deny" || grant.connectorId !== MOCK_CONNECTOR_ID || tools[grant.tool]) continue;
     const spec = MOCK_CONNECTOR.tools.find((item) => item.name === grant.tool);
     tools[grant.tool] = tool({
       description: spec?.description ?? grant.tool,
@@ -218,8 +224,8 @@ function schemaFor(name: string): Record<string, unknown> {
   };
 }
 
-function idempotencyKey(runId: string, toolName: string): string {
-  return `${runId}:${toolName}`;
+function idempotencyKey(runId: string, toolCallId: string): string {
+  return `${runId}:${toolCallId}`;
 }
 
 async function history(store: Store, run: Run, approvals: Approval[]): Promise<ModelMessage[]> {
@@ -252,27 +258,30 @@ async function settleToolCall(
   store: Store,
   secrets: SecretStore | undefined,
   runId: string,
-  grants: ToolGrant[],
+  snapshot: AgentVersion,
   call: ToolRequest,
   timeoutMs: number,
 ): Promise<"recorded" | "waiting"> {
-  if (await toolStep(store, runId, call.toolName)) return "recorded";
+  const key = idempotencyKey(runId, call.toolCallId);
+  if (await hasToolKey(store, runId, key)) return "recorded";
   const args = callArgs(call.input);
-  const approved = (await store.approvals.forRun(runId)).some((item) => item.tool === call.toolName && item.status === "approved");
+  const approved = await callApproved(store, runId, call.toolCallId);
   const decision = gateTool({
-    grants,
+    grants: snapshot.tools,
     connectorId: MOCK_CONNECTOR_ID,
     tool: call.toolName,
     effect: toolEffect(call.toolName),
     approved,
+    policy: snapshot.approval,
   });
   if (decision === "deny") {
-    await recordTool(store, secrets, runId, call.toolName, args, { error: NOT_GRANTED }, 0);
+    const listed = snapshot.tools.some((grant) => grant.connectorId === MOCK_CONNECTOR_ID && grant.tool === call.toolName);
+    await recordTool(store, secrets, runId, call.toolName, args, { error: listed ? "Denied" : NOT_GRANTED }, 0, key);
     return "recorded";
   }
   if (decision === "needs_approval") {
-    const existing = (await store.approvals.forRun(runId)).find((item) => item.tool === call.toolName && item.status === "pending");
-    if (existing) {
+    const pending = await approvalForCall(store, runId, call.toolCallId);
+    if (pending?.status === "pending") {
       await store.runs.update(runId, { status: "waiting_approval" });
       return "waiting";
     }
@@ -286,42 +295,66 @@ async function settleToolCall(
       reason: `${toolEffect(call.toolName)} needs approval`,
       expiresAt: new Date(Date.now() + timeoutMs),
     });
-    await store.runs.appendStep(runId, { kind: "approval", approvalId: approval.id, startedAt: now, endedAt: now });
+    await store.runs.appendStep(runId, { kind: "approval", approvalId: approval.id, toolCallId: call.toolCallId, startedAt: now, endedAt: now });
     await store.runs.update(runId, { status: "waiting_approval" });
     return "waiting";
   }
-  await executeGrantedTool(store, secrets, runId, call.toolName, args);
+  await executeGrantedTool(store, secrets, runId, call.toolName, args, key);
   return "recorded";
 }
 
-/** Runs a write that was approved and not yet executed. The idempotency key blocks a second call. */
-async function executeApprovedTools(store: Store, secrets: SecretStore | undefined, runId: string, grants: ToolGrant[]): Promise<void> {
-  for (const approval of await store.approvals.forRun(runId)) {
-    if (approval.status !== "approved") continue;
-    if (await toolStep(store, runId, approval.tool)) continue;
+/** Runs an approved write that has not been stored under its tool-call key. */
+async function executeApprovedTools(store: Store, secrets: SecretStore | undefined, runId: string, snapshot: AgentVersion): Promise<void> {
+  const steps = await store.runs.steps(runId);
+  const approvals = await store.approvals.forRun(runId);
+  for (const step of steps) {
+    if (step.kind !== "approval" || !step.toolCallId) continue;
+    const approval = approvals.find((item) => item.id === step.approvalId);
+    if (approval?.status !== "approved") continue;
+    const key = idempotencyKey(runId, step.toolCallId);
+    if (steps.some((item) => item.kind === "tool" && item.call.idempotencyKey === key)) continue;
     const decision = gateTool({
-      grants,
+      grants: snapshot.tools,
       connectorId: approval.connectorId || MOCK_CONNECTOR_ID,
       tool: approval.tool,
       effect: toolEffect(approval.tool),
       approved: true,
+      policy: snapshot.approval,
     });
     if (decision !== "allow") continue;
-    await executeGrantedTool(store, secrets, runId, approval.tool, approval.args);
+    await executeGrantedTool(store, secrets, runId, approval.tool, approval.args, key);
   }
 }
 
-async function toolStep(store: Store, runId: string, toolName: string): Promise<boolean> {
-  const key = idempotencyKey(runId, toolName);
+async function callApproved(store: Store, runId: string, toolCallId: string): Promise<boolean> {
+  const approval = await approvalForCall(store, runId, toolCallId);
+  return approval?.status === "approved";
+}
+
+async function approvalForCall(store: Store, runId: string, toolCallId: string) {
+  const steps = await store.runs.steps(runId);
+  const marker = steps.find((step) => step.kind === "approval" && step.toolCallId === toolCallId);
+  if (!marker || marker.kind !== "approval") return undefined;
+  return store.approvals.get(marker.approvalId);
+}
+
+async function hasToolKey(store: Store, runId: string, key: string): Promise<boolean> {
   const steps = await store.runs.steps(runId);
   return steps.some((step) => step.kind === "tool" && step.call.idempotencyKey === key);
 }
 
-async function executeGrantedTool(store: Store, secrets: SecretStore | undefined, runId: string, toolName: string, args: unknown): Promise<void> {
-  if (await toolStep(store, runId, toolName)) return;
+async function executeGrantedTool(
+  store: Store,
+  secrets: SecretStore | undefined,
+  runId: string,
+  toolName: string,
+  args: unknown,
+  key: string,
+): Promise<void> {
+  if (await hasToolKey(store, runId, key)) return;
   const started = Date.now();
   const raw = callMockTool(toolName);
-  await recordTool(store, secrets, runId, toolName, args, raw, Date.now() - started);
+  await recordTool(store, secrets, runId, toolName, args, raw, Date.now() - started, key);
 }
 
 async function recordTool(
@@ -332,8 +365,9 @@ async function recordTool(
   args: unknown,
   raw: { result?: unknown; error?: string },
   ms: number,
+  key: string,
 ): Promise<void> {
-  if (await toolStep(store, runId, toolName)) return;
+  if (await hasToolKey(store, runId, key)) return;
   const connector = await store.connectors.get(MOCK_CONNECTOR_ID);
   const secret = connector?.authSecret && secrets ? await secrets.get(connector.authSecret) : null;
   const safe = redactSecret(raw, secret);
@@ -347,7 +381,7 @@ async function recordTool(
       result: safe.result,
       error: safe.error,
       ms,
-      idempotencyKey: idempotencyKey(runId, toolName),
+      idempotencyKey: key,
     },
     startedAt: now,
     endedAt: now,

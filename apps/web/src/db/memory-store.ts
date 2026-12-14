@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { hashPassword, verifyPassword } from "@/domain/password";
-import type { Agent, Approval, Connector, Org, Run, Step, StepDraft, User } from "@/domain/types";
+import type { Agent, AgentVersion, Approval, Connector, Org, Run, Step, StepDraft, User } from "@/domain/types";
 import type { NewAgent, NewRun, RunPatch, Store } from "@/seams/store";
+import { snapshotAgent } from "./version-snapshot";
 
 interface UserRow extends User {
   passwordHash: string;
@@ -15,6 +16,7 @@ export function createMemoryStore(): Store {
   let org: Org | null = null;
   const users: UserRow[] = [];
   const agents: Agent[] = [];
+  const versions: AgentVersion[] = [];
   const runs: Run[] = [];
   const steps: Step[] = [];
   const connectors: Connector[] = [];
@@ -79,6 +81,12 @@ export function createMemoryStore(): Store {
       async create(input) {
         const now = new Date();
         const agent = agentFrom(input, now);
+        if (agent.status !== "draft") {
+          const version = snapshotAgent(agent, 1, now);
+          versions.push(version);
+          agent.version = version.version;
+          agent.publishedVersionId = version.id;
+        }
         agents.push(agent);
         return agent;
       },
@@ -92,7 +100,20 @@ export function createMemoryStore(): Store {
         if (patch.status !== undefined) agent.status = patch.status;
         if (patch.limits !== undefined) agent.limits = patch.limits;
         if (patch.tools !== undefined) agent.tools = patch.tools;
+        if (patch.triggers !== undefined) agent.triggers = patch.triggers;
         agent.updatedAt = new Date();
+        return agent;
+      },
+      async activate(id) {
+        const agent = agents.find((item) => item.id === id);
+        if (!agent) throw new Error(`Agent ${id} not found`);
+        const nextNumber = versions.filter((item) => item.agentId === id).reduce((max, item) => Math.max(max, item.version), 0) + 1;
+        const version = snapshotAgent(agent, nextNumber, new Date());
+        versions.push(version);
+        agent.version = version.version;
+        agent.publishedVersionId = version.id;
+        agent.status = "active";
+        agent.updatedAt = version.createdAt;
         return agent;
       },
       async delete(id) {
@@ -112,7 +133,12 @@ export function createMemoryStore(): Store {
         return runs.find((run) => run.id === id) ?? null;
       },
       async create(input) {
-        const run = runFrom(input);
+        const agent = agents.find((item) => item.id === input.agentId);
+        const run = runFrom({
+          ...input,
+          agentVersion: input.agentVersion || agent?.version || 1,
+          agentVersionId: input.agentVersionId ?? agent?.publishedVersionId,
+        });
         runs.push(run);
         return run;
       },
@@ -204,6 +230,14 @@ export function createMemoryStore(): Store {
         return approval;
       },
     },
+    versions: {
+      async get(id) {
+        return versions.find((item) => item.id === id) ?? null;
+      },
+      async forAgent(agentId) {
+        return versions.filter((item) => item.agentId === agentId).sort((a, b) => a.version - b.version);
+      },
+    },
     webhooks: {
       async claim(agentId, signature) {
         const key = `${agentId}:${signature}`;
@@ -231,7 +265,7 @@ function agentFrom(input: NewAgent, now: Date): Agent {
     approval: { default: "auto-reads", overrides: {}, expiresAfterHours: 24 },
     limits: input.limits,
     status: input.status ?? "active",
-    version: 1,
+    version: 0,
     createdAt: now,
     updatedAt: now,
   };
@@ -242,6 +276,7 @@ function runFrom(input: NewRun): Run {
     id: randomUUID(),
     agentId: input.agentId,
     agentVersion: input.agentVersion,
+    agentVersionId: input.agentVersionId,
     trigger: input.trigger,
     input: input.input,
     status: "queued",
