@@ -42,6 +42,18 @@ describe("agent run", () => {
     expect((await store.runs.steps(run.id)).some((step) => step.kind === "error")).toBe(true);
   });
 
+  it("fails a second run while the agent is already in progress", async () => {
+    const { store, models, calls } = await fixture({ cap: 10, price: { inUsdPer1M: 1, outUsdPer1M: 1 }, text: "Done" });
+    const agent = (await store.agents.list())[0]!;
+    const first = await store.runs.create({ agentId: agent.id, agentVersion: 1, trigger: "manual", input: "Hold" });
+    await store.runs.claim(first.id);
+    const second = await store.runs.create({ agentId: agent.id, agentVersion: 1, trigger: "manual", input: "Go" });
+    const finished = await executeAgentRun(second.id, { store, models });
+    expect(finished?.status).toBe("failed");
+    expect(finished?.error).toMatch(/in progress/);
+    expect(calls()).toBe(0);
+  });
+
   it("records tokens, cost, and a trace span when the call fits", async () => {
     exporter.reset();
     const price = { inUsdPer1M: 2, outUsdPer1M: 4 };

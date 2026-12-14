@@ -333,9 +333,31 @@ test("add a streamable HTTP connector and sync its tools", async ({ page }) => {
     await page.getByLabel("Auth env var").fill("MCP_E2E_TOKEN");
     await page.getByRole("button", { name: "Add connector" }).click();
     await expect(page.getByText("search_jobs")).toBeVisible({ timeout: 20_000 });
-    await expect(page.getByText("read-only").first()).toBeVisible();
-    await expect(page.getByText("destructive").first()).toBeVisible();
+    await expect(page.getByText("hint: read-only").first()).toBeVisible();
+    await expect(page.getByText("hint: destructive").first()).toBeVisible();
   } finally {
     await fixture.close();
   }
+});
+
+test("a draft test stays on the agent page", async ({ page, browserName }) => {
+  await signIn(page);
+  await page.getByRole("link", { name: "New agent" }).first().click();
+  await page.getByLabel("Name").fill(named("Draft test", browserName));
+  await page.getByLabel("Instructions").fill("Summarize the task in one sentence. Do not call tools.");
+  await page.getByRole("button", { name: "Save draft" }).click();
+  await expect(page.getByRole("button", { name: "Test draft" })).toBeVisible();
+  await page.getByRole("button", { name: "Test draft" }).click();
+  await expect(page).toHaveURL(/\/agents\/.+\?test=/);
+  await expect(page.getByRole("listitem").getByText("Draft ready")).toBeVisible({ timeout: 20_000 });
+});
+
+test("an owner can change the daily cap", async ({ page }) => {
+  await signIn(page);
+  await viaRail(page, "Settings");
+  await page.getByLabel("Daily cap").fill("40");
+  await page.getByRole("button", { name: "Save settings" }).click();
+  await expect(page.getByText("Saved.")).toBeVisible();
+  await expect(page.getByText("$40.00").first()).toBeVisible();
+  await expect(page.getByText(/dailyCapUsd:/)).toBeVisible();
 });

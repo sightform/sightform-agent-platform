@@ -6,7 +6,7 @@ import { DEFAULT_MAX_STEPS } from "@/domain/types";
 import { executeAgentRun } from "@/runtime/execute";
 import { createEnvSecretStore } from "@/seams/secrets";
 import type { ModelProvider } from "@/seams/model";
-import { syncStreamableHttp } from "./http-client";
+import { mergeSyncedTools, syncStreamableHttp } from "./http-client";
 import { startMcpFixture } from "./test-server";
 
 const closers: Array<() => Promise<void>> = [];
@@ -17,6 +17,14 @@ afterEach(async () => {
 });
 
 describe("streamable HTTP MCP", () => {
+  it("keeps an owner effect override across a sync", () => {
+    const merged = mergeSyncedTools(
+      [{ name: "ask", description: "old", effectOverride: "read-only", allowed: false }],
+      [{ name: "ask", description: "Ask", untrusted: true, allowed: true }],
+    );
+    expect(merged[0]).toMatchObject({ description: "Ask", untrusted: true, allowed: false, effectOverride: "read-only" });
+  });
+
   it("syncs tools, runs a granted read, holds a destructive call, hides a disallowed tool, and redacts the secret", async () => {
     const token = "mcp-secret-not-real";
     const fixture = await startMcpFixture(token);
@@ -26,6 +34,7 @@ describe("streamable HTTP MCP", () => {
     const names = synced.tools?.map((tool) => tool.name).sort();
     expect(names).toEqual(["charge_card", "hang", "private_note", "search_jobs"]);
     expect(synced.tools?.find((tool) => tool.name === "search_jobs")).toMatchObject({ readOnlyHint: true, untrusted: true });
+    expect(synced.tools?.every((tool) => tool.untrusted === true)).toBe(true);
     expect(synced.tools?.find((tool) => tool.name === "charge_card")?.destructiveHint).toBe(true);
 
     const store = createMemoryStore();

@@ -10,9 +10,11 @@ import { GrantModeFields } from "@/components/grant-modes";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
-import { deleteAgentAction, runAgentAction, setAgentStatusAction, updateAgentAction } from "@/server/actions";
+import { RunLive } from "@/components/run-live";
+import { deleteAgentAction, runAgentAction, setAgentStatusAction, testRunAction, updateAgentAction } from "@/server/actions";
 import { getModels, getStore } from "@/server/container";
-import { readModelList } from "@/seams/model";
+import { toRunView } from "@/server/view";
+import { readModelList, visibleModels } from "@/seams/model";
 import { currentSession } from "@/server/session";
 
 export const dynamic = "force-dynamic";
@@ -22,21 +24,23 @@ export default async function AgentPage({
   searchParams,
 }: {
   params: Promise<{ id: string }>;
-  searchParams: Promise<{ error?: string; saved?: string }>;
+  searchParams: Promise<{ error?: string; saved?: string; test?: string }>;
 }) {
   const { id } = await params;
-  const { error, saved } = await searchParams;
+  const { error, saved, test } = await searchParams;
   const session = await currentSession();
   const store = await getStore();
   const agent = await store.agents.get(id);
   if (!agent) notFound();
-  const [listed, runs, connectors, published] = await Promise.all([
+  const [listed, runs, connectors, published, org, testRun] = await Promise.all([
     readModelList(getModels()),
     store.runs.list(agent.id),
     store.connectors.list(),
     agent.publishedVersionId ? store.versions.get(agent.publishedVersionId) : Promise.resolve(null),
+    store.org.get(),
+    test ? store.runs.get(test) : Promise.resolve(null),
   ]);
-  const models = listed.models;
+  const models = visibleModels(listed.models, org?.allowedModels);
   const writable = session ? canWrite(session.role) : false;
   const webhook = agent.triggers.find((trigger): trigger is Extract<Trigger, { kind: "webhook" }> => trigger.kind === "webhook");
   const schedule = agent.triggers.find((trigger): trigger is Extract<Trigger, { kind: "schedule" }> => trigger.kind === "schedule");
@@ -95,6 +99,10 @@ export default async function AgentPage({
           <Input id="maxSteps" name="maxSteps" type="number" min="1" max="100" step="1" defaultValue={agent.limits.maxSteps} required disabled={!writable} />
         </div>
         <div className="grid gap-1.5">
+          <Label htmlFor="concurrency">Concurrency</Label>
+          <Input id="concurrency" name="concurrency" type="number" min="1" max="8" step="1" defaultValue={agent.limits.concurrency ?? 1} required disabled={!writable} />
+        </div>
+        <div className="grid gap-1.5">
           <Label htmlFor="maxOutputTokens">Max output tokens</Label>
           <Input
             id="maxOutputTokens"
@@ -147,6 +155,24 @@ export default async function AgentPage({
             </Button>
           </form>
         </section>
+      ) : null}
+
+      {writable ? (
+        <form action={testRunAction} className="sf-plate mt-4 grid max-w-xl gap-4 p-5">
+          <h2 className="text-[16px] text-lg-ink">Test this draft</h2>
+          <p className="text-[13px] text-lg-muted">Runs the unpublished draft. It stays off the spend totals.</p>
+          <input type="hidden" name="agentId" value={agent.id} />
+          <div className="grid gap-1.5">
+            <Label htmlFor="testInput">Input</Label>
+            <Textarea id="testInput" name="input" defaultValue="Run this task." />
+          </div>
+          <Button type="submit" variant="raised">
+            Test draft
+          </Button>
+        </form>
+      ) : null}
+      {testRun && testRun.agentId === agent.id && testRun.isTest ? (
+        <TestPanel runId={testRun.id} />
       ) : null}
 
       {writable ? (
@@ -205,7 +231,10 @@ export default async function AgentPage({
           {runs.slice(0, 8).map((run) => (
             <li key={run.id}>
               <Link href={`/runs/${run.id}`} className="sf-plate flex items-center justify-between gap-3 px-4 py-3 text-[14px]">
-                <span>{run.status.replaceAll("_", " ")}</span>
+                <span>
+                  {run.status.replaceAll("_", " ")}
+                  {run.isTest ? " · Test" : ""}
+                </span>
                 <span className="font-num text-[12px] text-lg-muted">
                   {formatWhen(run.startedAt)} · {formatUsd(run.costUsd)}
                 </span>
@@ -215,5 +244,17 @@ export default async function AgentPage({
         </ul>
       )}
     </div>
+  );
+}
+
+async function TestPanel({ runId }: { runId: string }) {
+  const store = await getStore();
+  const run = await store.runs.get(runId);
+  if (!run) return null;
+  const [steps, agent, approvals] = await Promise.all([store.runs.steps(runId), store.agents.get(run.agentId), store.approvals.forRun(runId)]);
+  return (
+    <section className="sf-plate mt-4 max-w-3xl p-5">
+      <RunLive initial={toRunView(run, steps, agent?.name ?? "Agent", approvals)} embedded />
+    </section>
   );
 }

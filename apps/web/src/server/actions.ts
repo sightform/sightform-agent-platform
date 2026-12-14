@@ -3,7 +3,7 @@
 import { redirect } from "next/navigation";
 import { agentDailyCapMessage, dailyCapMessage, dailyCapReached } from "@/domain/cost";
 import { canApprove, canWrite, DEFAULT_MAX_STEPS, PAUSE_ALL_MESSAGE, type GrantMode, type ModelRef, type ToolGrant, type Trigger } from "@/domain/types";
-import { assertStreamableUrl, syncStreamableHttp } from "@/mcp/http-client";
+import { assertStreamableUrl, mergeSyncedTools, syncStreamableHttp } from "@/mcp/http-client";
 import { isEnvVarName } from "@/seams/secrets";
 import { cronValid } from "@/triggers/schedule";
 import { WEBHOOK_SECRET_REF } from "@/triggers/webhook";
@@ -49,13 +49,22 @@ function parseTrigger(formData: FormData): Trigger | string {
   return "Pick a trigger.";
 }
 
-function formError(name: string, instructions: string, model: ModelRef | null, runCap: number, maxSteps: number, maxOutput: number | undefined | string): string | null {
+function formError(
+  name: string,
+  instructions: string,
+  model: ModelRef | null,
+  runCap: number,
+  maxSteps: number,
+  maxOutput: number | undefined | string,
+  concurrency: number | string,
+): string | null {
   if (!name || name.length > 80) return "Name is required (80 characters max).";
   if (!instructions || instructions.length > 8000) return "Instructions are required.";
   if (!model) return "Pick a model.";
   if (!Number.isFinite(runCap) || runCap <= 0 || runCap > 100000) return "Run cap must be a positive USD amount.";
   if (!Number.isInteger(maxSteps) || maxSteps < 1 || maxSteps > 100) return "Max steps must be a whole number from 1 to 100.";
   if (typeof maxOutput === "string") return maxOutput;
+  if (typeof concurrency === "string") return concurrency;
   return null;
 }
 
@@ -69,6 +78,13 @@ function parseMaxOutput(value: FormDataEntryValue | null): number | undefined | 
 function parseSteps(value: FormDataEntryValue | null): number {
   if (value == null || value === "") return DEFAULT_MAX_STEPS;
   return Number(value);
+}
+
+function parseConcurrency(value: FormDataEntryValue | null): number | string {
+  if (value == null || String(value).trim() === "") return 1;
+  const parsed = Number(value);
+  if (!Number.isInteger(parsed) || parsed < 1 || parsed > 8) return "Concurrency must be a whole number from 1 to 8.";
+  return parsed;
 }
 
 function parseGrants(formData: FormData): ToolGrant[] {
@@ -98,8 +114,9 @@ export async function createAgentAction(formData: FormData): Promise<void> {
   const runCap = Number(formData.get("runCapUsd"));
   const maxSteps = parseSteps(formData.get("maxSteps"));
   const maxOutput = parseMaxOutput(formData.get("maxOutputTokens"));
+  const concurrency = parseConcurrency(formData.get("concurrency"));
   const trigger = parseTrigger(formData);
-  const error = formError(name, instructions, model, runCap, maxSteps, maxOutput) ?? (typeof trigger === "string" ? trigger : null);
+  const error = formError(name, instructions, model, runCap, maxSteps, maxOutput, concurrency) ?? (typeof trigger === "string" ? trigger : null);
   const availability = model ? await allowed(model) : "Pick a model.";
   if (error || !model || typeof trigger === "string" || availability !== true) {
     const message = error ?? (typeof availability === "string" ? availability : "That model is not available.");
@@ -115,7 +132,13 @@ export async function createAgentAction(formData: FormData): Promise<void> {
     status: activate ? "active" : "draft",
     tools: parseGrants(formData),
     triggers: [trigger],
-    limits: { maxSteps, maxUsdPerRun: runCap, maxUsdPerDay: org?.dailyCapUsd ?? 25, maxOutputTokens: typeof maxOutput === "number" ? maxOutput : undefined },
+    limits: {
+      maxSteps,
+      maxUsdPerRun: runCap,
+      maxUsdPerDay: org?.dailyCapUsd ?? 25,
+      maxOutputTokens: typeof maxOutput === "number" ? maxOutput : undefined,
+      concurrency: typeof concurrency === "number" ? concurrency : 1,
+    },
   });
   redirect(`/agents/${agent.id}`);
 }
@@ -131,7 +154,8 @@ export async function updateAgentAction(formData: FormData): Promise<void> {
   const runCap = Number(formData.get("runCapUsd"));
   const maxSteps = parseSteps(formData.get("maxSteps"));
   const maxOutput = parseMaxOutput(formData.get("maxOutputTokens"));
-  const error = formError(name, instructions, model, runCap, maxSteps, maxOutput);
+  const concurrency = parseConcurrency(formData.get("concurrency"));
+  const error = formError(name, instructions, model, runCap, maxSteps, maxOutput, concurrency);
   const availability = model ? await allowed(model) : "Pick a model.";
   if (error || !model || availability !== true) {
     const message = error ?? (typeof availability === "string" ? availability : "That model is not available.");
@@ -145,7 +169,13 @@ export async function updateAgentAction(formData: FormData): Promise<void> {
     instructions,
     model,
     tools: parseGrants(formData),
-    limits: { ...current.limits, maxSteps, maxUsdPerRun: runCap, maxOutputTokens: typeof maxOutput === "number" ? maxOutput : undefined },
+    limits: {
+      ...current.limits,
+      maxSteps,
+      maxUsdPerRun: runCap,
+      maxOutputTokens: typeof maxOutput === "number" ? maxOutput : undefined,
+      concurrency: typeof concurrency === "number" ? concurrency : 1,
+    },
   });
   if (formData.get("intent") === "activate") await store.agents.activate(id);
   redirect(`/agents/${id}?saved=1`);
@@ -216,6 +246,34 @@ export async function runAgentAction(formData: FormData): Promise<void> {
   redirect(`/runs/${run.id}`);
 }
 
+export async function testRunAction(formData: FormData): Promise<void> {
+  const session = await currentSession();
+  if (!session) redirect("/login");
+  if (!canWrite(session.role)) redirect("/agents?error=You%20cannot%20run%20agents");
+  const agentId = String(formData.get("agentId") ?? "");
+  const input = String(formData.get("input") ?? "").trim() || "Run this task.";
+  const store = await getStore();
+  const agent = await store.agents.get(agentId);
+  if (!agent) redirect("/agents");
+  const org = await store.org.get();
+  if (org?.paused) redirect(`/agents/${agentId}?error=${encodeURIComponent(PAUSE_ALL_MESSAGE)}`);
+  const spentToday = await store.runs.spendToday();
+  if (org && dailyCapReached(spentToday, org.dailyCapUsd)) {
+    redirect(`/agents/${agentId}?error=${encodeURIComponent(dailyCapMessage(spentToday, org.dailyCapUsd))}`);
+  }
+  const snapshot = await store.agents.snapshotDraft(agent.id);
+  const run = await store.runs.create({
+    agentId: agent.id,
+    agentVersion: snapshot.version,
+    agentVersionId: snapshot.id,
+    trigger: "manual",
+    input,
+    isTest: true,
+  });
+  await getEngine().enqueue(run.id);
+  redirect(`/agents/${agent.id}?test=${run.id}`);
+}
+
 export async function decideApprovalAction(formData: FormData): Promise<void> {
   const session = await currentSession();
   if (!session) redirect("/login");
@@ -248,6 +306,52 @@ export async function setPauseAllAction(formData: FormData): Promise<void> {
     }
   }
   redirect("/settings");
+}
+
+export async function saveSettingsAction(formData: FormData): Promise<void> {
+  const session = await currentSession();
+  if (!session) redirect("/login");
+  if (session.role !== "owner") redirect("/settings");
+  const store = await getStore();
+  const current = await store.org.get();
+  if (!current) redirect("/settings?error=No%20organization");
+  const daily = Number(formData.get("dailyCapUsd"));
+  const runCap = Number(formData.get("defaultRunCapUsd"));
+  const retention = Number(formData.get("traceRetentionDays"));
+  const defaultModel = String(formData.get("defaultModel") ?? "").trim();
+  const allowedRaw = String(formData.get("allowedModels") ?? "");
+  const otlp = String(formData.get("otlpEndpoint") ?? "").trim();
+  if (!Number.isFinite(daily) || daily <= 0 || daily > 100000) redirect("/settings?error=Daily%20cap%20must%20be%20a%20positive%20USD%20amount");
+  if (!Number.isFinite(runCap) || runCap <= 0 || runCap > 100000) redirect("/settings?error=Default%20run%20cap%20must%20be%20a%20positive%20USD%20amount");
+  if (!Number.isInteger(retention) || retention < 1 || retention > 3650) redirect("/settings?error=Retention%20must%20be%20a%20whole%20number%20of%20days%20from%201%20to%203650");
+  if (defaultModel && !defaultModel.includes("/")) redirect("/settings?error=Default%20model%20uses%20provider/model");
+  const allowedModels = allowedRaw.split(",").map((item) => item.trim()).filter(Boolean);
+  if (allowedModels.some((item) => !item.includes("/") || item.startsWith("/") || item.endsWith("/"))) {
+    redirect("/settings?error=Allowed%20models%20use%20provider/model%2C%20separated%20by%20commas");
+  }
+  if (otlp && !otlp.startsWith("http://") && !otlp.startsWith("https://")) redirect("/settings?error=OTLP%20endpoint%20must%20be%20an%20http%20or%20https%20URL");
+  const next = {
+    ...current,
+    dailyCapUsd: daily,
+    defaultRunCapUsd: runCap,
+    traceRetentionDays: retention,
+    defaultModel: defaultModel || undefined,
+    allowedModels,
+    otlpEndpoint: otlp || undefined,
+  };
+  const fields: Array<[string, string, string]> = [
+    ["dailyCapUsd", String(current.dailyCapUsd), String(daily)],
+    ["defaultRunCapUsd", String(current.defaultRunCapUsd), String(runCap)],
+    ["traceRetentionDays", String(current.traceRetentionDays), String(retention)],
+    ["defaultModel", current.defaultModel ?? "", defaultModel],
+    ["allowedModels", (current.allowedModels ?? []).join(", "), allowedModels.join(", ")],
+    ["otlpEndpoint", current.otlpEndpoint ?? "", otlp],
+  ];
+  await store.org.save(next);
+  for (const [field, oldValue, newValue] of fields) {
+    if (oldValue !== newValue) await store.settingsChanges.record({ userId: session.userId, field, oldValue, newValue });
+  }
+  redirect("/settings?saved=1");
 }
 
 export async function addConnectorAction(formData: FormData): Promise<void> {
@@ -301,6 +405,24 @@ export async function setToolAllowedAction(formData: FormData): Promise<void> {
   redirect("/connectors");
 }
 
+export async function setToolEffectAction(formData: FormData): Promise<void> {
+  const session = await currentSession();
+  if (!session) redirect("/login");
+  if (session.role !== "owner") redirect("/connectors");
+  const id = String(formData.get("connectorId") ?? "");
+  const toolName = String(formData.get("tool") ?? "");
+  const raw = String(formData.get("effect") ?? "");
+  const effectOverride = raw === "read-only" || raw === "write" || raw === "destructive" ? raw : undefined;
+  const store = await getStore();
+  const connector = await store.connectors.get(id);
+  if (!connector) redirect("/connectors");
+  await store.connectors.save({
+    ...connector,
+    tools: connector.tools.map((tool) => (tool.name === toolName ? { ...tool, effectOverride } : tool)),
+  });
+  redirect("/connectors");
+}
+
 async function syncAndSave(id: string): Promise<void> {
   const store = await getStore();
   const connector = await store.connectors.get(id);
@@ -328,9 +450,6 @@ async function syncAndSave(id: string): Promise<void> {
     await store.connectors.save({ ...connector, status: "error", statusMessage: synced.error ?? "Sync failed", lastSyncAt: new Date() });
     return;
   }
-  const tools = synced.tools.map((tool) => {
-    const previous = connector.tools.find((item) => item.name === tool.name);
-    return { ...tool, allowed: previous?.allowed ?? true };
-  });
+  const tools = mergeSyncedTools(connector.tools, synced.tools);
   await store.connectors.save({ ...connector, tools, status: "ok", statusMessage: undefined, lastSyncAt: new Date() });
 }

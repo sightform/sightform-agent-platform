@@ -17,11 +17,12 @@ export default async function AgentsPage({ searchParams }: { searchParams: Promi
     if (!query) return true;
     return agent.name.toLowerCase().includes(query) || agent.instructions.toLowerCase().includes(query);
   });
+  const scored = runs.filter((run) => !run.isTest);
   const latest = new Map<string, Run>();
-  for (const run of runs) if (!latest.has(run.agentId)) latest.set(run.agentId, run);
+  for (const run of scored) if (!latest.has(run.agentId)) latest.set(run.agentId, run);
   const weekAgo = Date.now() - 7 * 24 * 60 * 60 * 1000;
   const weekCost = (agentId: string) =>
-    runs.filter((run) => run.agentId === agentId && run.startedAt.getTime() >= weekAgo).reduce((sum, run) => sum + run.costUsd, 0);
+    scored.filter((run) => run.agentId === agentId && run.startedAt.getTime() >= weekAgo).reduce((sum, run) => sum + run.costUsd, 0);
 
   return (
     <div>

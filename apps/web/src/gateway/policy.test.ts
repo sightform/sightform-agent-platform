@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Connector } from "@/domain/types";
-import { blastRadiusWarning, gateTool, nextDemoAction, redactSecret, toolEffect } from "./policy";
+import { blastRadiusWarning, effectiveHints, forcesApprovalWhenTainted, gateTool, nextDemoAction, redactSecret, toolEffect } from "./policy";
 
 const grants = [
   { connectorId: "mock", tool: "lookup_note" },
@@ -65,9 +65,26 @@ describe("MCP gateway", () => {
     expect(gateTool({ grants: [grant], connectorId: "jobs", tool: "search_jobs", effect: "read", approved: false, hints: { readOnlyHint: true } })).toBe("allow");
     expect(gateTool({ grants: [{ connectorId: "jobs", tool: "charge_card" }], connectorId: "jobs", tool: "charge_card", effect: "read", approved: false, hints: { destructiveHint: true } })).toBe("needs_approval");
     expect(gateTool({ grants: [{ connectorId: "jobs", tool: "mystery" }], connectorId: "jobs", tool: "mystery", effect: "read", approved: false, hints: {} })).toBe("needs_approval");
+    const send = { grants: [{ connectorId: "mock", tool: "send_note", mode: "auto" as const }], connectorId: "mock", tool: "send_note", effect: "send" as const, approved: false, writeCapable: true };
+    expect(gateTool(send)).toBe("allow");
+    expect(gateTool({ ...send, tainted: true })).toBe("needs_approval");
+    expect(gateTool({ ...send, tainted: true, grants: [{ connectorId: "mock", tool: "send_note", mode: "deny" }] })).toBe("deny");
+    expect(gateTool({ ...send, tainted: true, approved: true })).toBe("allow");
+    const bare = { name: "ask", description: "Ask" };
+    expect(gateTool({ grants: [{ connectorId: "jobs", tool: "ask" }], connectorId: "jobs", tool: "ask", effect: "read", approved: false, hints: effectiveHints(bare) })).toBe("needs_approval");
+    expect(
+      gateTool({
+        grants: [{ connectorId: "jobs", tool: "ask" }],
+        connectorId: "jobs",
+        tool: "ask",
+        effect: "read",
+        approved: false,
+        hints: effectiveHints({ ...bare, effectOverride: "read-only" }),
+      }),
+    ).toBe("allow");
   });
 
-  it("warns when an external read is granted with an external write", () => {
+  it("warns when an external tool is granted with a write that leaves the install", () => {
     const connectors: Connector[] = [
       {
         id: "jobs",
@@ -75,21 +92,47 @@ describe("MCP gateway", () => {
         url: "http://127.0.0.1:9/mcp",
         tools: [
           { name: "search_jobs", description: "Search", readOnlyHint: true, untrusted: true },
-          { name: "charge_card", description: "Charge", destructiveHint: true },
+          { name: "ask", description: "Ask", untrusted: true },
+          { name: "charge_card", description: "Charge", destructiveHint: true, untrusted: true },
+        ],
+        status: "ok",
+      },
+      {
+        id: "mock",
+        name: "Mock",
+        url: "mock://local",
+        tools: [
+          { name: "lookup_note", description: "Read", readOnlyHint: true },
+          { name: "send_note", description: "Send" },
         ],
         status: "ok",
       },
     ];
     expect(blastRadiusWarning([{ connectorId: "jobs", tool: "search_jobs" }], connectors)).toBeNull();
+    expect(blastRadiusWarning([{ connectorId: "jobs", tool: "ask" }], connectors)).toMatch(/untrusted content/);
     expect(
       blastRadiusWarning(
         [
           { connectorId: "jobs", tool: "search_jobs" },
-          { connectorId: "jobs", tool: "charge_card" },
+          { connectorId: "mock", tool: "send_note" },
         ],
         connectors,
       ),
     ).toMatch(/untrusted content/);
+    expect(
+      blastRadiusWarning(
+        [
+          { connectorId: "jobs", tool: "ask", mode: "auto" },
+        ],
+        [
+          {
+            ...connectors[0]!,
+            tools: connectors[0]!.tools.map((tool) => (tool.name === "ask" ? { ...tool, effectOverride: "read-only" as const } : tool)),
+          },
+          connectors[1]!,
+        ],
+      ),
+    ).toBeNull();
   });
 
   it("waits on a pending approval and does not repeat a finished tool", () => {

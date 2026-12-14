@@ -1,0 +1,12 @@
+{
+  "fallback": { "inUsdPer1M": 1, "outUsdPer1M": 3 },
+  "mock": { "inUsdPer1M": 5, "outUsdPer1M": 15 },
+  "llamacpp": { "inUsdPer1M": 0, "outUsdPer1M": 0 },
+  "models": {
+    "gpt-4o-mini": { "inUsdPer1M": 0.15, "outUsdPer1M": 0.6 },
+    "gpt-4.1-mini": { "inUsdPer1M": 0.4, "outUsdPer1M": 1.6 },
+    "gpt-4o": { "inUsdPer1M": 2.5, "outUsdPer1M": 10 },
+    "gemini-2.5-flash": { "inUsdPer1M": 0.3, "outUsdPer1M": 2.5 },
+    "gemini-2.5-pro": { "inUsdPer1M": 1.25, "outUsdPer1M": 10 }
+  }
+}

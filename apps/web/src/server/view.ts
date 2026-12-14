@@ -17,6 +17,8 @@ export interface RunView {
     error: string | null;
     startedAt: string;
     endedAt: string | null;
+    tainted: boolean;
+    taintSources: string[];
   };
   steps: Array<{
     id: string;
@@ -60,6 +62,8 @@ export function toRunView(run: Run, steps: Step[], agentName: string, approvals:
       error: run.error ?? null,
       startedAt: run.startedAt.toISOString(),
       endedAt: run.endedAt ? run.endedAt.toISOString() : null,
+      tainted: run.tainted === true,
+      taintSources: run.taintSources ?? [],
     },
     pendingApproval: pending
       ? { id: pending.id, tool: pending.tool, reason: pending.reason, args: JSON.stringify(pending.args) }

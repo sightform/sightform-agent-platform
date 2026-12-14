@@ -2,7 +2,7 @@ import { settleApprovalWait, type ApprovalCheckpoint } from "@/runtime/approval-
 import { inngest } from "./client";
 
 export const runAgent = inngest.createFunction(
-  { id: "agent-run", retries: 2 },
+  { id: "agent-run", retries: 2, concurrency: { limit: 8, key: "event.data.agentId" } },
   { event: "agent/run.requested" },
   async ({ event, step }) => {
     const runId = String(event.data.runId ?? "");
@@ -67,4 +67,16 @@ export const staleSweep = inngest.createFunction(
     }),
 );
 
-export const functions = [runAgent, scheduleTick, staleSweep];
+export const retentionSweep = inngest.createFunction(
+  { id: "retention-sweep" },
+  { cron: "0 4 * * *" },
+  async ({ step }) =>
+    step.run("purge", async () => {
+      const { sweepRetention } = await import("@/runtime/retention");
+      const { getStore } = await import("@/server/container");
+      const deleted = await sweepRetention(await getStore());
+      return { deleted };
+    }),
+);
+
+export const functions = [runAgent, scheduleTick, staleSweep, retentionSweep];

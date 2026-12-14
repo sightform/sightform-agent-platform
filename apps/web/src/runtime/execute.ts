@@ -13,7 +13,18 @@ import {
   type ToolCall,
   type ToolGrant,
 } from "@/domain/types";
-import { gateTool, redactSecret, toolEffect } from "@/gateway/policy";
+import {
+  approvalReason,
+  effectiveHints,
+  forcesApprovalWhenTainted,
+  gateTool,
+  isExternalConnector,
+  redactSecret,
+  taintSourceLabel,
+  toolEffect,
+  WEBHOOK_TAINT_SOURCE,
+} from "@/gateway/policy";
+import { fenceUntrusted, newUntrustedNonce, systemWithPreamble } from "@/gateway/untrusted";
 import { callStreamableTool, mcpCallTimeoutMs } from "@/mcp/http-client";
 import { callMockTool, MOCK_CONNECTOR_ID } from "@/mcp/mock-server";
 import { approvalTimeoutMs, outcomeFromWait, type WaitEvent } from "@/runtime/approval-wait";
@@ -78,6 +89,14 @@ async function runLoop(runId: string, deps: ExecuteDeps, span: Span): Promise<Ru
   const snapshot = run.agentVersionId ? await store.versions.get(run.agentVersionId) : null;
   if (!snapshot) return fail(store, run.id, "Agent version not found");
   if (snapshot.limits.maxSteps < 1) return fail(store, run.id, "This agent allows no steps.");
+  const concurrency = snapshot.limits.concurrency && snapshot.limits.concurrency > 0 ? Math.min(8, snapshot.limits.concurrency) : 1;
+  const inProgress = (await store.runs.list(run.agentId)).filter(
+    (item) => item.id !== run.id && (item.status === "running" || item.status === "waiting_approval"),
+  );
+  if (inProgress.length >= concurrency) {
+    return fail(store, run.id, `This agent already has ${concurrency} run${concurrency === 1 ? "" : "s"} in progress.`);
+  }
+  if (run.trigger === "webhook") run = await markTainted(store, run.id, WEBHOOK_TAINT_SOURCE);
 
   const org = await store.org.get();
   if (org?.paused) return stopForPause(store, run.id);
@@ -127,7 +146,7 @@ async function runLoop(runId: string, deps: ExecuteDeps, span: Span): Promise<Ru
       try {
         const result = await generateText({
           model,
-          system: snapshot.instructions,
+          system: systemWithPreamble(snapshot.instructions),
           messages,
           maxOutputTokens,
           ...(Object.keys(tools).length > 0 ? { tools } : {}),
@@ -261,12 +280,20 @@ function idempotencyKey(runId: string, toolCallId: string): string {
 }
 
 async function history(store: Store, run: Run, approvals: Approval[]): Promise<ModelMessage[]> {
+  const current = (await store.runs.get(run.id)) ?? run;
   const comments = approvals.map((item) => item.comment?.trim()).filter((item): item is string => Boolean(item));
-  const prompt = comments.length ? `${run.input}\n\nApprover comment: ${comments.join(" ")}` : run.input;
+  const nonce = current.untrustedNonce ?? "";
+  const body = current.trigger === "webhook" && nonce ? fenceUntrusted(current.input, WEBHOOK_TAINT_SOURCE, nonce) : current.input;
+  const prompt = comments.length ? `${body}\n\nApprover comment: ${comments.join(" ")}` : body;
   const messages: ModelMessage[] = [{ role: "user", content: prompt }];
+  const connectors = await store.connectors.list();
   for (const step of await store.runs.steps(run.id)) {
     if (step.kind !== "tool") continue;
     const id = step.call.idempotencyKey;
+    const connector = connectors.find((item) => item.id === step.call.connectorId);
+    const raw = plainText(step.call);
+    const value =
+      step.call.untrusted && nonce ? fenceUntrusted(raw, taintSourceLabel(connector?.name ?? step.call.connectorId, step.call.tool), nonce) : raw;
     messages.push({
       role: "assistant",
       content: [{ type: "tool-call", toolCallId: id, toolName: step.call.tool, input: step.call.args }],
@@ -278,7 +305,7 @@ async function history(store: Store, run: Run, approvals: Approval[]): Promise<M
           type: "tool-result",
           toolCallId: id,
           toolName: step.call.tool,
-          output: { type: "text", value: plainText(step.call) },
+          output: { type: "text", value },
         },
       ],
     });
@@ -305,6 +332,8 @@ async function settleToolCall(
     return "recorded";
   }
   const approved = await callApproved(store, runId, call.toolCallId);
+  const current = await store.runs.get(runId);
+  const connector = connectors.find((item) => item.id === resolved.connectorId);
   const decision = gateTool({
     grants: snapshot.tools,
     connectorId: resolved.connectorId,
@@ -312,7 +341,9 @@ async function settleToolCall(
     effect: toolEffect(resolved.tool),
     approved,
     policy: snapshot.approval,
-    hints: spec,
+    hints: spec ? effectiveHints(spec) : undefined,
+    tainted: current?.tainted === true,
+    writeCapable: forcesApprovalWhenTainted(connector, resolved.tool, spec),
   });
   if (decision === "deny") {
     const listed = snapshot.tools.some((grant) => grant.connectorId === resolved.connectorId && grant.tool === resolved.tool);
@@ -332,7 +363,7 @@ async function settleToolCall(
       connectorId: resolved.connectorId,
       tool: resolved.tool,
       args,
-      reason: `${toolEffect(resolved.tool)} needs approval`,
+      reason: approvalReason(toolEffect(resolved.tool), current?.taintSources ?? []),
       expiresAt: new Date(Date.now() + timeoutMs),
     });
     await store.runs.appendStep(runId, { kind: "approval", approvalId: approval.id, toolCallId: call.toolCallId, startedAt: now, endedAt: now });
@@ -369,7 +400,7 @@ async function executeApprovedTools(
       effect: toolEffect(resolved.tool),
       approved: true,
       policy: snapshot.approval,
-      hints: spec,
+      hints: spec ? effectiveHints(spec) : undefined,
     });
     if (decision !== "allow") continue;
     await executeGrantedTool(store, secrets, connectors, runId, resolved, approval.args, key);
@@ -409,7 +440,8 @@ async function executeGrantedTool(
   if (await hasToolKey(store, runId, key)) return;
   const connector = connectors.find((item) => item.id === resolved.connectorId) ?? (await store.connectors.get(resolved.connectorId));
   const started = Date.now();
-  const raw = connector && connector.url !== "mock://local"
+  const external = connector ? isExternalConnector(connector) : false;
+  const raw = external && connector
     ? await callStreamableTool({
         url: connector.url,
         secret: await readSecret(secrets, connector),
@@ -418,7 +450,8 @@ async function executeGrantedTool(
         timeoutMs: mcpCallTimeoutMs(),
       })
     : callMockTool(resolved.tool);
-  await recordTool(store, secrets, connectors, runId, resolved, args, raw, Date.now() - started, key);
+  if (external && connector) await markTainted(store, runId, taintSourceLabel(connector.name, resolved.tool));
+  await recordTool(store, secrets, connectors, runId, resolved, args, raw, Date.now() - started, key, external);
 }
 
 async function readSecret(secrets: SecretStore | undefined, connector: Connector): Promise<string | null> {
@@ -428,6 +461,19 @@ async function readSecret(secrets: SecretStore | undefined, connector: Connector
   } catch {
     return null;
   }
+}
+
+async function markTainted(store: Store, runId: string, source: string): Promise<Run> {
+  const current = await store.runs.get(runId);
+  if (!current) throw new Error(`Run ${runId} not found`);
+  const sources = current.taintSources ?? [];
+  if (current.tainted && current.untrustedNonce && sources.includes(source)) return current;
+  const next = sources.includes(source) ? sources : [...sources, source];
+  return store.runs.update(runId, {
+    tainted: true,
+    taintSources: next,
+    untrustedNonce: current.untrustedNonce ?? newUntrustedNonce(),
+  });
 }
 
 async function recordTool(
@@ -440,6 +486,7 @@ async function recordTool(
   raw: { result?: unknown; error?: string },
   ms: number,
   key: string,
+  untrusted = false,
 ): Promise<void> {
   if (await hasToolKey(store, runId, key)) return;
   const connector = connectors.find((item) => item.id === resolved.connectorId) ?? (await store.connectors.get(resolved.connectorId));
@@ -456,6 +503,7 @@ async function recordTool(
       error: safe.error,
       ms,
       idempotencyKey: key,
+      untrusted: untrusted || undefined,
     },
     startedAt: now,
     endedAt: now,

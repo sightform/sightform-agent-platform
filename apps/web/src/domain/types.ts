@@ -7,6 +7,9 @@ export interface Org {
   defaultRunCapUsd: number;
   traceRetentionDays: number;
   paused: boolean;
+  defaultModel?: string;
+  allowedModels?: string[];
+  otlpEndpoint?: string;
 }
 
 export interface User {
@@ -14,6 +17,15 @@ export interface User {
   email: string;
   role: Role;
   createdAt: Date;
+}
+
+export interface SettingsChange {
+  id: ID;
+  userId: ID;
+  at: Date;
+  field: string;
+  oldValue: string;
+  newValue: string;
 }
 
 export interface Session {
@@ -38,8 +50,10 @@ export interface ConnectorTool {
   inputSchema?: Record<string, unknown>;
   /** False hides the tool from the builder and the model. Omitted means allowed. */
   allowed?: boolean;
-  /** Read tools from an external connector. Set on sync. */
+  /** Every tool from an external connector. Set on sync. */
   untrusted?: boolean;
+  /** Owner override. Survives sync and wins over the server hint. */
+  effectOverride?: "read-only" | "write" | "destructive";
 }
 
 export interface Connector {
@@ -89,6 +103,8 @@ export interface AgentLimits {
   maxUsdPerDay: number;
   /** When set, overrides MODEL_MAX_OUTPUT_TOKENS for this agent. */
   maxOutputTokens?: number;
+  /** How many runs of this agent may be active at once. Default 1. */
+  concurrency?: number;
 }
 
 /** Immutable snapshot written by Activate. Runs execute this, not the editable draft. */
@@ -150,6 +166,13 @@ export interface Run {
   tokensOut: number;
   traceId: string;
   error?: string;
+  /** Draft test runs stay out of cost rollups and the agents list stats. */
+  isTest?: boolean;
+  /** True once webhook input or an external tool result has entered this run. */
+  tainted?: boolean;
+  taintSources?: string[];
+  /** Stable fence id for this run. Set when the run is first tainted. */
+  untrustedNonce?: string;
 }
 
 export interface ToolCall {
@@ -160,6 +183,8 @@ export interface ToolCall {
   error?: string;
   ms: number;
   idempotencyKey: string;
+  /** Set when the result came from an external connector and must be fenced. */
+  untrusted?: boolean;
 }
 
 export type Step =

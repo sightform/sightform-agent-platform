@@ -1,4 +1,4 @@
-import type { Agent, AgentStatus, AgentVersion, Approval, Connector, ID, ModelRef, Org, Role, Run, RunStatus, RunTrigger, Step, StepDraft, ToolGrant, User } from "@/domain/types";
+import type { Agent, AgentStatus, AgentVersion, Approval, Connector, ID, ModelRef, Org, Role, Run, RunStatus, RunTrigger, SettingsChange, Step, StepDraft, ToolGrant, User } from "@/domain/types";
 
 export interface NewAgent {
   name: string;
@@ -17,6 +17,7 @@ export interface NewRun {
   agentVersionId?: ID;
   trigger: RunTrigger;
   input: string;
+  isTest?: boolean;
 }
 
 export interface RunPatch {
@@ -29,6 +30,9 @@ export interface RunPatch {
   traceId?: string;
   error?: string;
   startedAt?: Date;
+  tainted?: boolean;
+  taintSources?: string[];
+  untrustedNonce?: string;
 }
 
 /**
@@ -59,6 +63,8 @@ export interface Store {
     ) => Promise<Agent>;
     /** Snapshot the current draft as the next immutable version and mark the agent active. */
     activate: (id: ID) => Promise<Agent>;
+    /** Snapshot the current draft without changing the published version. Used by test runs. */
+    snapshotDraft: (id: ID) => Promise<AgentVersion>;
     delete: (id: ID) => Promise<boolean>;
   };
   versions: {
@@ -79,6 +85,12 @@ export interface Store {
     steps: (runId: ID) => Promise<Step[]>;
     spendToday: (agentId?: ID) => Promise<number>;
     countToday: (agentId?: ID) => Promise<number>;
+    /** Delete finished runs, their steps, and their approvals started before cutoff. Leaves waiting_approval. */
+    purgeBefore: (cutoff: Date) => Promise<number>;
+  };
+  settingsChanges: {
+    list: () => Promise<SettingsChange[]>;
+    record: (input: { userId: ID; field: string; oldValue: string; newValue: string; at?: Date }) => Promise<SettingsChange>;
   };
   connectors: {
     list: () => Promise<Connector[]>;

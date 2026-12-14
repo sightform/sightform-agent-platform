@@ -2,15 +2,15 @@ import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { PGlite } from "@electric-sql/pglite";
-import { and, asc, desc, eq, gte } from "drizzle-orm";
+import { and, asc, desc, eq, gte, inArray, lt, ne } from "drizzle-orm";
 import { drizzle as drizzlePg, type NodePgDatabase } from "drizzle-orm/node-postgres";
 import { drizzle as drizzlePglite } from "drizzle-orm/pglite";
 import { Pool } from "pg";
 import { hashPassword, verifyPassword } from "@/domain/password";
 import { DEFAULT_APPROVAL } from "@/domain/types";
-import type { Agent, AgentVersion, Approval, Connector, Org, Role, Run, RunStatus, RunTrigger, Step, StepDraft, User } from "@/domain/types";
+import type { Agent, AgentVersion, Approval, Connector, Org, Role, Run, RunStatus, RunTrigger, SettingsChange, Step, StepDraft, User } from "@/domain/types";
 import type { NewAgent, NewRun, RunPatch, Store } from "@/seams/store";
-import { SCHEMA_SQL, agentVersionsTable, agentsTable, approvalsTable, connectorsTable, orgTable, runsTable, stepsTable, usersTable, webhookReceiptsTable } from "./schema";
+import { SCHEMA_SQL, agentVersionsTable, agentsTable, approvalsTable, connectorsTable, orgTable, runsTable, settingsChangesTable, stepsTable, usersTable, webhookReceiptsTable } from "./schema";
 import { snapshotAgent } from "./version-snapshot";
 
 type DB = NodePgDatabase<typeof import("./schema")>;
@@ -57,16 +57,15 @@ function buildStore(db: DB): Store {
     org: {
       async get() {
         const [row] = await db.select().from(orgTable).limit(1);
-        return row
-          ? { name: row.name, dailyCapUsd: row.dailyCapUsd, defaultRunCapUsd: row.defaultRunCapUsd, traceRetentionDays: row.traceRetentionDays, paused: row.paused }
-          : null;
+        return row ? orgFrom(row) : null;
       },
       async save(org) {
         const [existing] = await db.select().from(orgTable).limit(1);
+        const row = orgRow(org);
         if (existing) {
-          await db.update(orgTable).set(org).where(eq(orgTable.id, existing.id));
+          await db.update(orgTable).set(row).where(eq(orgTable.id, existing.id));
         } else {
-          await db.insert(orgTable).values({ id: "default", ...org });
+          await db.insert(orgTable).values({ id: "default", ...row });
         }
         return org;
       },
@@ -129,6 +128,7 @@ function buildStore(db: DB): Store {
           maxUsdPerRun: input.limits.maxUsdPerRun,
           maxUsdPerDay: input.limits.maxUsdPerDay,
           maxOutputTokens: input.limits.maxOutputTokens ?? null,
+          concurrency: input.limits.concurrency ?? 1,
           status: input.status ?? "active",
           version: 0,
           publishedVersionId: null,
@@ -162,6 +162,7 @@ function buildStore(db: DB): Store {
             maxUsdPerRun: next.limits.maxUsdPerRun,
             maxUsdPerDay: next.limits.maxUsdPerDay,
             maxOutputTokens: next.limits.maxOutputTokens ?? null,
+            concurrency: next.limits.concurrency ?? 1,
             status: next.status,
             toolGrants: next.tools,
             triggers: next.triggers,
@@ -176,6 +177,15 @@ function buildStore(db: DB): Store {
         const existing = await db.select({ version: agentVersionsTable.version }).from(agentVersionsTable).where(eq(agentVersionsTable.agentId, id));
         const nextNumber = existing.reduce((max, row) => Math.max(max, row.version), 0) + 1;
         return publishVersion(db, current, nextNumber, new Date(), "active");
+      },
+      async snapshotDraft(id) {
+        const current = await this.get(id);
+        if (!current) throw new Error(`Agent ${id} not found`);
+        const existing = await db.select({ version: agentVersionsTable.version }).from(agentVersionsTable).where(eq(agentVersionsTable.agentId, id));
+        const nextNumber = existing.reduce((max, row) => Math.max(max, row.version), 0) + 1;
+        const snapshot = snapshotAgent(current, nextNumber, new Date());
+        await db.insert(agentVersionsTable).values(versionRow(snapshot));
+        return snapshot;
       },
       async delete(id) {
         const [existing] = await db.select({ id: agentsTable.id }).from(agentsTable).where(eq(agentsTable.id, id)).limit(1);
@@ -204,6 +214,10 @@ function buildStore(db: DB): Store {
           agentVersion: input.agentVersion || published?.version || 1,
           agentVersionId: input.agentVersionId ?? published?.publishedVersionId ?? null,
           trigger: input.trigger,
+          isTest: input.isTest ?? false,
+          tainted: false,
+          taintSources: [],
+          untrustedNonce: null,
           input: input.input,
           output: null,
           status: "queued",
@@ -249,6 +263,9 @@ function buildStore(db: DB): Store {
             traceId: next.traceId,
             error: next.error ?? null,
             startedAt: next.startedAt,
+            tainted: next.tainted ?? false,
+            taintSources: next.taintSources ?? [],
+            untrustedNonce: next.untrustedNonce ?? null,
           })
           .where(eq(runsTable.id, id));
         return next;
@@ -279,6 +296,36 @@ function buildStore(db: DB): Store {
       async countToday(agentId) {
         const rows = await todayRuns(db, agentId);
         return rows.length;
+      },
+      async purgeBefore(cutoff) {
+        const old = await db
+          .select({ id: runsTable.id })
+          .from(runsTable)
+          .where(and(lt(runsTable.startedAt, cutoff), ne(runsTable.status, "waiting_approval")));
+        const ids = old.map((row) => row.id);
+        if (ids.length === 0) return 0;
+        await db.delete(stepsTable).where(inArray(stepsTable.runId, ids));
+        await db.delete(approvalsTable).where(inArray(approvalsTable.runId, ids));
+        await db.delete(runsTable).where(inArray(runsTable.id, ids));
+        return ids.length;
+      },
+    },
+    settingsChanges: {
+      async list() {
+        const rows = await db.select().from(settingsChangesTable).orderBy(desc(settingsChangesTable.at));
+        return rows.map(toSettingsChange);
+      },
+      async record(input) {
+        const row = {
+          id: randomUUID(),
+          userId: input.userId,
+          at: input.at ?? new Date(),
+          field: input.field,
+          oldValue: input.oldValue,
+          newValue: input.newValue,
+        };
+        await db.insert(settingsChangesTable).values(row);
+        return toSettingsChange(row);
       },
     },
     connectors: {
@@ -383,7 +430,8 @@ function buildStore(db: DB): Store {
 async function todayRuns(db: DB, agentId?: string) {
   const start = new Date();
   start.setUTCHours(0, 0, 0, 0);
-  const where = agentId ? and(gte(runsTable.startedAt, start), eq(runsTable.agentId, agentId)) : gte(runsTable.startedAt, start);
+  const day = agentId ? and(gte(runsTable.startedAt, start), eq(runsTable.agentId, agentId)) : gte(runsTable.startedAt, start);
+  const where = and(day, eq(runsTable.isTest, false));
   return db.select().from(runsTable).where(where);
 }
 
@@ -393,6 +441,56 @@ function normalizeEmail(email: string): string {
 
 function toUser(row: { id: string; email: string; role: Role; createdAt: Date }): User {
   return { id: row.id, email: row.email, role: row.role, createdAt: row.createdAt };
+}
+
+function orgFrom(row: typeof orgTable.$inferSelect): Org {
+  return {
+    name: row.name,
+    dailyCapUsd: row.dailyCapUsd,
+    defaultRunCapUsd: row.defaultRunCapUsd,
+    traceRetentionDays: row.traceRetentionDays,
+    paused: row.paused,
+    defaultModel: row.defaultModel || undefined,
+    allowedModels: row.allowedModels ?? [],
+    otlpEndpoint: row.otlpEndpoint || undefined,
+  };
+}
+
+function orgRow(org: Org) {
+  return {
+    name: org.name,
+    dailyCapUsd: org.dailyCapUsd,
+    defaultRunCapUsd: org.defaultRunCapUsd,
+    traceRetentionDays: org.traceRetentionDays,
+    paused: org.paused,
+    defaultModel: org.defaultModel ?? "",
+    allowedModels: org.allowedModels ?? [],
+    otlpEndpoint: org.otlpEndpoint ?? "",
+  };
+}
+
+function toSettingsChange(row: typeof settingsChangesTable.$inferSelect): SettingsChange {
+  return { id: row.id, userId: row.userId, at: row.at, field: row.field, oldValue: row.oldValue, newValue: row.newValue };
+}
+
+function versionRow(snapshot: AgentVersion) {
+  return {
+    id: snapshot.id,
+    agentId: snapshot.agentId,
+    version: snapshot.version,
+    instructions: snapshot.instructions,
+    modelProvider: snapshot.model.provider,
+    modelName: snapshot.model.model,
+    toolGrants: snapshot.tools,
+    triggers: snapshot.triggers,
+    approvalPolicy: snapshot.approval,
+    maxSteps: snapshot.limits.maxSteps,
+    maxUsdPerRun: snapshot.limits.maxUsdPerRun,
+    maxUsdPerDay: snapshot.limits.maxUsdPerDay,
+    maxOutputTokens: snapshot.limits.maxOutputTokens ?? null,
+    concurrency: snapshot.limits.concurrency ?? 1,
+    createdAt: snapshot.createdAt,
+  };
 }
 
 function toAgent(row: typeof agentsTable.$inferSelect): Agent {
@@ -405,7 +503,7 @@ function toAgent(row: typeof agentsTable.$inferSelect): Agent {
     tools: row.toolGrants,
     triggers: row.triggers,
     approval: row.approvalPolicy,
-    limits: { maxSteps: row.maxSteps, maxUsdPerRun: row.maxUsdPerRun, maxUsdPerDay: row.maxUsdPerDay, maxOutputTokens: row.maxOutputTokens ?? undefined },
+    limits: { maxSteps: row.maxSteps, maxUsdPerRun: row.maxUsdPerRun, maxUsdPerDay: row.maxUsdPerDay, maxOutputTokens: row.maxOutputTokens ?? undefined, concurrency: row.concurrency ?? 1 },
     status: row.status,
     version: row.version,
     publishedVersionId: row.publishedVersionId ?? undefined,
@@ -424,29 +522,14 @@ function toVersion(row: typeof agentVersionsTable.$inferSelect): AgentVersion {
     tools: row.toolGrants,
     triggers: row.triggers,
     approval: row.approvalPolicy,
-    limits: { maxSteps: row.maxSteps, maxUsdPerRun: row.maxUsdPerRun, maxUsdPerDay: row.maxUsdPerDay, maxOutputTokens: row.maxOutputTokens ?? undefined },
+    limits: { maxSteps: row.maxSteps, maxUsdPerRun: row.maxUsdPerRun, maxUsdPerDay: row.maxUsdPerDay, maxOutputTokens: row.maxOutputTokens ?? undefined, concurrency: row.concurrency ?? 1 },
     createdAt: row.createdAt,
   };
 }
 
 async function publishVersion(db: DB, agent: Agent, version: number, now: Date, status: Agent["status"]): Promise<Agent> {
   const snapshot = snapshotAgent(agent, version, now);
-  await db.insert(agentVersionsTable).values({
-    id: snapshot.id,
-    agentId: snapshot.agentId,
-    version: snapshot.version,
-    instructions: snapshot.instructions,
-    modelProvider: snapshot.model.provider,
-    modelName: snapshot.model.model,
-    toolGrants: snapshot.tools,
-    triggers: snapshot.triggers,
-    approvalPolicy: snapshot.approval,
-    maxSteps: snapshot.limits.maxSteps,
-    maxUsdPerRun: snapshot.limits.maxUsdPerRun,
-    maxUsdPerDay: snapshot.limits.maxUsdPerDay,
-    maxOutputTokens: snapshot.limits.maxOutputTokens ?? null,
-    createdAt: snapshot.createdAt,
-  });
+  await db.insert(agentVersionsTable).values(versionRow(snapshot));
   await db
     .update(agentsTable)
     .set({ version: snapshot.version, publishedVersionId: snapshot.id, status, updatedAt: now })
@@ -490,6 +573,10 @@ function toRun(row: {
   agentId: string;
   agentVersion: number;
   agentVersionId?: string | null;
+  isTest?: boolean;
+  tainted?: boolean;
+  taintSources?: string[] | null;
+  untrustedNonce?: string | null;
   trigger: string;
   input: string;
   output: string | null;
@@ -507,6 +594,10 @@ function toRun(row: {
     agentId: row.agentId,
     agentVersion: row.agentVersion,
     agentVersionId: row.agentVersionId ?? undefined,
+    isTest: row.isTest ?? false,
+    tainted: row.tainted ?? false,
+    taintSources: row.taintSources ?? [],
+    untrustedNonce: row.untrustedNonce ?? undefined,
     trigger: row.trigger as RunTrigger,
     input: row.input,
     output: row.output ?? undefined,
@@ -533,6 +624,9 @@ function apply(run: Run, patch: RunPatch): Run {
     traceId: patch.traceId ?? run.traceId,
     error: patch.error ?? run.error,
     startedAt: patch.startedAt ?? run.startedAt,
+    tainted: patch.tainted ?? run.tainted,
+    taintSources: patch.taintSources ?? run.taintSources,
+    untrustedNonce: patch.untrustedNonce ?? run.untrustedNonce,
   };
 }
 

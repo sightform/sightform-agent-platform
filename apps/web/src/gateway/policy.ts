@@ -1,4 +1,4 @@
-import { DEFAULT_APPROVAL, type ApprovalPolicy, type Connector, type GrantMode, type ToolGrant } from "@/domain/types";
+import { DEFAULT_APPROVAL, type ApprovalPolicy, type Connector, type ConnectorTool, type GrantMode, type ToolGrant } from "@/domain/types";
 
 export type ToolEffect = "read" | "send" | "spend" | "delete";
 export type GateDecision = "deny" | "allow" | "needs_approval";
@@ -49,6 +49,9 @@ export function gateTool(input: {
   approved: boolean;
   policy?: ApprovalPolicy;
   hints?: { readOnlyHint?: boolean; destructiveHint?: boolean };
+  /** Outside content is already in this run. Write-capable calls then need approval. */
+  tainted?: boolean;
+  writeCapable?: boolean;
 }): GateDecision {
   const grant = input.grants.find((item) => item.connectorId === input.connectorId && item.tool === input.tool);
   if (!grant) return "deny";
@@ -57,8 +60,29 @@ export function gateTool(input: {
   const fallback = inferredMode(input.effect, policy, input.hints);
   const mode = grant.mode ? (override ? stricter(grant.mode, override) : grant.mode) : override ? stricter(override, fallback) : fallback;
   if (mode === "deny") return "deny";
+  if (input.tainted && input.writeCapable && !input.approved) return "needs_approval";
   if (mode === "approve" && !input.approved) return "needs_approval";
   return "allow";
+}
+
+/** A tainted run forces these calls to approval. Deny is decided separately and still wins. */
+export function forcesApprovalWhenTainted(connector: Connector | undefined, toolName: string, tool?: ConnectorTool): boolean {
+  const mock = !connector || !isExternalConnector(connector);
+  if (mock && toolEffect(toolName) !== "read") return true;
+  if (!tool) return !mock;
+  return isWriteCapable(tool);
+}
+
+export function taintSourceLabel(connectorName: string, tool: string): string {
+  return `${connectorName}/${tool}`;
+}
+
+export const WEBHOOK_TAINT_SOURCE = "webhook/payload";
+
+export function approvalReason(effect: ToolEffect, sources: string[]): string {
+  const base = `${effect} needs approval`;
+  if (sources.length === 0) return base;
+  return `Run contains outside content from: ${sources.join(", ")}. ${base}`;
 }
 
 export const DEMO_TOOL_ORDER = ["lookup_note", "delete_note", "send_note"] as const;
@@ -79,18 +103,50 @@ export function nextDemoAction(steps: DemoStep[]): { type: "call"; tool: string 
   return { type: "model" };
 }
 
-/** External read plus an external write. Mock tools are not external. */
+export function isExternalConnector(connector: Connector): boolean {
+  return connector.url !== "mock://local";
+}
+
+/** Owner override wins. Missing server hints are not read-only, so the tool is a write. */
+export function effectiveHints(tool: ConnectorTool): { readOnlyHint?: boolean; destructiveHint?: boolean } {
+  if (tool.effectOverride === "read-only") return { readOnlyHint: true };
+  if (tool.effectOverride === "destructive") return { destructiveHint: true };
+  if (tool.effectOverride === "write") return {};
+  return { readOnlyHint: tool.readOnlyHint, destructiveHint: tool.destructiveHint };
+}
+
+export function isWriteCapable(tool: ConnectorTool): boolean {
+  const hints = effectiveHints(tool);
+  return hints.destructiveHint === true || hints.readOnlyHint !== true;
+}
+
+/** A write on an external connector, or a mock tool that sends. */
+export function reachesOutside(connector: Connector, tool: ConnectorTool): boolean {
+  if (!isExternalConnector(connector)) return toolEffect(tool.name) === "send";
+  return isWriteCapable(tool);
+}
+
+export function hintLabel(tool: ConnectorTool): string {
+  if (tool.readOnlyHint) return "hint: read-only";
+  if (tool.destructiveHint) return "hint: destructive";
+  return "hint: none (treated as write)";
+}
+
+/**
+ * Every external tool is untrusted content. The warning fires when one of those is granted
+ * together with a write that leaves the install (external write, or a mock send).
+ */
 export function blastRadiusWarning(grants: ToolGrant[], connectors: Connector[]): string | null {
   const specs = grants.flatMap((grant) => {
     if (grant.mode === "deny") return [];
     const connector = connectors.find((item) => item.id === grant.connectorId);
     const tool = connector?.tools.find((item) => item.name === grant.tool);
-    if (!connector || !tool || tool.allowed === false || connector.url === "mock://local") return [];
-    return [{ tool }];
+    if (!connector || !tool || tool.allowed === false) return [];
+    return [{ connector, tool }];
   });
-  const untrustedRead = specs.some((item) => item.tool.untrusted === true || item.tool.readOnlyHint === true);
-  const externalWrite = specs.some((item) => item.tool.destructiveHint === true || item.tool.readOnlyHint !== true);
-  if (untrustedRead && externalWrite) {
+  const external = specs.some((item) => isExternalConnector(item.connector));
+  const outsideWrite = specs.some((item) => reachesOutside(item.connector, item.tool));
+  if (external && outsideWrite) {
     return "This agent reads untrusted content from an external connector and can also write outside this install.";
   }
   return null;

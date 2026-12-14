@@ -4,6 +4,7 @@ import { MockLanguageModelV3 } from "ai/test";
 import type { LanguageModel } from "ai";
 import type { ModelRef } from "@/domain/types";
 import type { TokenPrice } from "@/domain/cost";
+import { priceFor } from "@/config/prices";
 import { DEMO_TOOL_ORDER } from "@/gateway/policy";
 import { DEMO_ARGS } from "@/mcp/mock-server";
 import type { SecretStore } from "@/seams/secrets";
@@ -22,26 +23,6 @@ export interface ModelProvider {
 export const MOCK_TEXT = "Draft ready. I summarized the task and stopped before any external action.";
 export const MOCK_TOKENS_IN = 120;
 export const MOCK_TOKENS_OUT = 48;
-
-/**
- * Hand-set. The spec treats the price table as config, reviewed when a provider changes rates.
- * These are planning numbers, not a live price feed.
- */
-const OPENAI_PRICES: Record<string, TokenPrice> = {
-  "gpt-4o-mini": { inUsdPer1M: 0.15, outUsdPer1M: 0.6 },
-  "gpt-4.1-mini": { inUsdPer1M: 0.4, outUsdPer1M: 1.6 },
-  "gpt-4o": { inUsdPer1M: 2.5, outUsdPer1M: 10 },
-};
-
-const GEMINI_PRICES: Record<string, TokenPrice> = {
-  "gemini-2.5-flash": { inUsdPer1M: 0.3, outUsdPer1M: 2.5 },
-  "gemini-2.5-pro": { inUsdPer1M: 1.25, outUsdPer1M: 10 },
-};
-
-const FALLBACK_PRICE: TokenPrice = { inUsdPer1M: 1, outUsdPer1M: 3 };
-
-/** Synthetic, so a mock run shows a non-zero cost without a real invoice. */
-const MOCK_PRICE: TokenPrice = { inUsdPer1M: 5, outUsdPer1M: 15 };
 
 const MODEL_SECRET = { key: "model/api-key" };
 
@@ -127,6 +108,13 @@ export async function readModelList(models: ModelProvider): Promise<{ models: Mo
   }
 }
 
+/** Empty allowed list means every model the provider offers. */
+export function visibleModels(models: ModelRef[], allowed: string[] | undefined): ModelRef[] {
+  const names = (allowed ?? []).map((item) => item.trim()).filter(Boolean);
+  if (names.length === 0) return models;
+  return models.filter((model) => names.includes(`${model.provider}/${model.model}`));
+}
+
 /**
  * One mock turn. With tools offered, emit lookup_note, then delete_note, then send_note,
  * skipping any tool that already has a tool result in the prompt. Otherwise return text.
@@ -205,8 +193,8 @@ function createMockProvider(env: Record<string, string | undefined>): ModelProvi
     async listModels() {
       return [ref];
     },
-    price() {
-      return MOCK_PRICE;
+    price(ref) {
+      return priceFor("mock", ref.model);
     },
   };
 }
@@ -219,7 +207,7 @@ function createOpenAIProvider(secrets: SecretStore, env: Record<string, string |
       return [{ provider: "openai-compat", model: modelName }];
     },
     price(ref) {
-      return OPENAI_PRICES[ref.model] ?? FALLBACK_PRICE;
+      return priceFor("openai-compat", ref.model);
     },
     async getModel(ref) {
       const apiKey = await secrets.get(MODEL_SECRET);
@@ -241,7 +229,7 @@ function createAzureProvider(secrets: SecretStore, env: Record<string, string | 
       return [{ provider: "azure", model: modelName }];
     },
     price(ref) {
-      return OPENAI_PRICES[ref.model] ?? FALLBACK_PRICE;
+      return priceFor("openai-compat", ref.model);
     },
     async getModel(ref) {
       const apiKey = await secrets.get(MODEL_SECRET);
@@ -266,7 +254,7 @@ function createGeminiProvider(secrets: SecretStore): ModelProvider {
       return models;
     },
     price(ref) {
-      return GEMINI_PRICES[ref.model] ?? FALLBACK_PRICE;
+      return priceFor("gemini", ref.model);
     },
     async getModel(ref) {
       const apiKey = await secrets.get(MODEL_SECRET);
@@ -275,9 +263,6 @@ function createGeminiProvider(secrets: SecretStore): ModelProvider {
     },
   };
 }
-
-/** Local inference has no per-token invoice. The daily cap still applies to any non-zero step cost. */
-const LLAMACPP_PRICE: TokenPrice = { inUsdPer1M: 0, outUsdPer1M: 0 };
 
 function createLlamaCppProvider(env: Record<string, string | undefined>, fetchImpl: typeof fetch): ModelProvider {
   const baseUrl = llamaCppBaseUrl(env);
@@ -289,8 +274,8 @@ function createLlamaCppProvider(env: Record<string, string | undefined>, fetchIm
       const ids = await fetchLlamaCppModelIds(baseUrl, fetchImpl);
       return ids.map((model) => ({ provider: "llamacpp", model }));
     },
-    price() {
-      return LLAMACPP_PRICE;
+    price(ref) {
+      return priceFor("llamacpp", ref.model);
     },
     async getModel(ref) {
       const ids = await fetchLlamaCppModelIds(baseUrl, fetchImpl);

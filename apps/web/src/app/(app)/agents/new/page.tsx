@@ -7,7 +7,7 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { createAgentAction } from "@/server/actions";
 import { getModels, getStore } from "@/server/container";
-import { readModelList } from "@/seams/model";
+import { readModelList, visibleModels } from "@/seams/model";
 import { currentSession } from "@/server/session";
 
 export const dynamic = "force-dynamic";
@@ -19,8 +19,9 @@ export default async function NewAgentPage({ searchParams }: { searchParams: Pro
   const { error } = await searchParams;
   const store = await getStore();
   const [listed, org, connectors] = await Promise.all([readModelList(getModels()), store.org.get(), store.connectors.list()]);
-  const models = listed.models;
+  const models = visibleModels(listed.models, org?.allowedModels);
   const cap = org?.defaultRunCapUsd ?? 1;
+  const preferred = org?.defaultModel && models.some((model) => `${model.provider}/${model.model}` === org.defaultModel) ? org.defaultModel : "";
 
   return (
     <div>
@@ -38,7 +39,7 @@ export default async function NewAgentPage({ searchParams }: { searchParams: Pro
         </div>
         <div className="grid gap-1.5">
           <Label htmlFor="model">Model</Label>
-          <select id="model" name="model" className="sf-field" required defaultValue={models[0] ? `${models[0].provider}/${models[0].model}` : ""}>
+          <select id="model" name="model" className="sf-field" required defaultValue={preferred || (models[0] ? `${models[0].provider}/${models[0].model}` : "")}>
             {models.map((model) => (
               <option key={`${model.provider}/${model.model}`} value={`${model.provider}/${model.model}`}>
                 {model.provider}/{model.model}
@@ -74,6 +75,10 @@ export default async function NewAgentPage({ searchParams }: { searchParams: Pro
         <div className="grid gap-1.5">
           <Label htmlFor="maxSteps">Max steps</Label>
           <Input id="maxSteps" name="maxSteps" type="number" min="1" max="100" step="1" defaultValue={DEFAULT_MAX_STEPS} required />
+        </div>
+        <div className="grid gap-1.5">
+          <Label htmlFor="concurrency">Concurrency</Label>
+          <Input id="concurrency" name="concurrency" type="number" min="1" max="8" step="1" defaultValue={1} required />
         </div>
         <div className="grid gap-1.5">
           <Label htmlFor="maxOutputTokens">Max output tokens</Label>

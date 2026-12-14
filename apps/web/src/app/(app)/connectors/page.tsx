@@ -1,9 +1,10 @@
 import { Button, PageHeader } from "@sightform/ui";
 import { formatWhen } from "@/domain/cost";
 import { canWrite } from "@/domain/types";
+import { hintLabel } from "@/gateway/policy";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { addConnectorAction, setToolAllowedAction, syncConnectorAction } from "@/server/actions";
+import { addConnectorAction, setToolAllowedAction, setToolEffectAction, syncConnectorAction } from "@/server/actions";
 import { getStore } from "@/server/container";
 import { createEnvSecretStore } from "@/seams/secrets";
 import { currentSession } from "@/server/session";
@@ -17,6 +18,7 @@ export default async function ConnectorsPage({ searchParams }: { searchParams: P
   const connectors = await store.connectors.list();
   const secrets = createEnvSecretStore();
   const writable = session ? canWrite(session.role) : false;
+  const owner = session?.role === "owner";
   const rows = await Promise.all(
     connectors.map(async (connector) => ({
       connector,
@@ -80,6 +82,7 @@ export default async function ConnectorsPage({ searchParams }: { searchParams: P
                     <tr>
                       <th className="py-2 pr-3 font-medium">Tool</th>
                       <th className="py-2 pr-3 font-medium">Hints</th>
+                      <th className="py-2 pr-3 font-medium">Effect</th>
                       <th className="py-2 font-medium">Allow</th>
                     </tr>
                   </thead>
@@ -91,9 +94,27 @@ export default async function ConnectorsPage({ searchParams }: { searchParams: P
                           <p className="text-[12px] text-lg-muted">{tool.description}</p>
                         </td>
                         <td className="py-2 pr-3 text-[12px] text-lg-muted">
-                          {[tool.readOnlyHint ? "read-only" : null, tool.destructiveHint ? "destructive" : null, tool.untrusted ? "untrusted" : null]
-                            .filter(Boolean)
-                            .join(", ") || "write"}
+                          {connector.url === "mock://local" ? (tool.readOnlyHint ? "hint: read-only" : "mock") : hintLabel(tool)}
+                          {tool.untrusted ? " · untrusted" : ""}
+                        </td>
+                        <td className="py-2 pr-3">
+                          {owner ? (
+                            <form action={setToolEffectAction} className="flex flex-wrap items-center gap-2">
+                              <input type="hidden" name="connectorId" value={connector.id} />
+                              <input type="hidden" name="tool" value={tool.name} />
+                              <select name="effect" defaultValue={tool.effectOverride ?? ""} aria-label={`${tool.name} effect`} className="sf-field h-8">
+                                <option value="">Server hint</option>
+                                <option value="read-only">Read-only</option>
+                                <option value="write">Write</option>
+                                <option value="destructive">Destructive</option>
+                              </select>
+                              <Button type="submit" variant="ghost" size="sm">
+                                Save
+                              </Button>
+                            </form>
+                          ) : (
+                            <span className="text-[12px] text-lg-muted">{tool.effectOverride ?? "server hint"}</span>
+                          )}
                         </td>
                         <td className="py-2">
                           {writable ? (

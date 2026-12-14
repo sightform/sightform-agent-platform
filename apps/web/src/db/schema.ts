@@ -8,6 +8,18 @@ export const orgTable = pgTable("org", {
   defaultRunCapUsd: doublePrecision("default_run_cap_usd").notNull(),
   traceRetentionDays: integer("trace_retention_days").notNull(),
   paused: boolean("paused").notNull().default(false),
+  defaultModel: text("default_model").notNull().default(""),
+  allowedModels: jsonb("allowed_models").notNull().$type<string[]>().default([]),
+  otlpEndpoint: text("otlp_endpoint").notNull().default(""),
+});
+
+export const settingsChangesTable = pgTable("settings_changes", {
+  id: text("id").primaryKey(),
+  userId: text("user_id").notNull(),
+  at: timestamp("at", { withTimezone: true }).notNull(),
+  field: text("field").notNull(),
+  oldValue: text("old_value").notNull(),
+  newValue: text("new_value").notNull(),
 });
 
 export const usersTable = pgTable("users", {
@@ -32,6 +44,7 @@ export const agentsTable = pgTable("agents", {
   maxUsdPerRun: doublePrecision("max_usd_per_run").notNull(),
   maxUsdPerDay: doublePrecision("max_usd_per_day").notNull(),
   maxOutputTokens: integer("max_output_tokens"),
+  concurrency: integer("concurrency").notNull().default(1),
   status: text("status").notNull().$type<AgentStatus>(),
   version: integer("version").notNull(),
   publishedVersionId: text("published_version_id"),
@@ -53,6 +66,7 @@ export const agentVersionsTable = pgTable("agent_versions", {
   maxUsdPerRun: doublePrecision("max_usd_per_run").notNull(),
   maxUsdPerDay: doublePrecision("max_usd_per_day").notNull(),
   maxOutputTokens: integer("max_output_tokens"),
+  concurrency: integer("concurrency").notNull().default(1),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull(),
 });
 
@@ -61,6 +75,10 @@ export const runsTable = pgTable("runs", {
   agentId: text("agent_id").notNull(),
   agentVersion: integer("agent_version").notNull(),
   agentVersionId: text("agent_version_id"),
+  isTest: boolean("is_test").notNull().default(false),
+  tainted: boolean("tainted").notNull().default(false),
+  taintSources: jsonb("taint_sources").notNull().$type<string[]>().default([]),
+  untrustedNonce: text("untrusted_nonce"),
   trigger: text("trigger").notNull(),
   input: text("input").notNull(),
   output: text("output"),
@@ -125,9 +143,23 @@ export const SCHEMA_SQL = [
     daily_cap_usd double precision NOT NULL,
     default_run_cap_usd double precision NOT NULL,
     trace_retention_days integer NOT NULL,
-    paused boolean NOT NULL DEFAULT false
+    paused boolean NOT NULL DEFAULT false,
+    default_model text NOT NULL DEFAULT '',
+    allowed_models jsonb NOT NULL DEFAULT '[]',
+    otlp_endpoint text NOT NULL DEFAULT ''
   )`,
   `ALTER TABLE org ADD COLUMN IF NOT EXISTS paused boolean NOT NULL DEFAULT false`,
+  `ALTER TABLE org ADD COLUMN IF NOT EXISTS default_model text NOT NULL DEFAULT ''`,
+  `ALTER TABLE org ADD COLUMN IF NOT EXISTS allowed_models jsonb NOT NULL DEFAULT '[]'`,
+  `ALTER TABLE org ADD COLUMN IF NOT EXISTS otlp_endpoint text NOT NULL DEFAULT ''`,
+  `CREATE TABLE IF NOT EXISTS settings_changes (
+    id text PRIMARY KEY,
+    user_id text NOT NULL,
+    at timestamptz NOT NULL,
+    field text NOT NULL,
+    old_value text NOT NULL,
+    new_value text NOT NULL
+  )`,
   `CREATE TABLE IF NOT EXISTS users (
     id text PRIMARY KEY,
     email text NOT NULL UNIQUE,
@@ -149,6 +181,7 @@ export const SCHEMA_SQL = [
     max_usd_per_run double precision NOT NULL,
     max_usd_per_day double precision NOT NULL,
     max_output_tokens integer,
+    concurrency integer NOT NULL DEFAULT 1,
     status text NOT NULL,
     version integer NOT NULL,
     published_version_id text,
@@ -157,6 +190,7 @@ export const SCHEMA_SQL = [
   )`,
   `ALTER TABLE agents ADD COLUMN IF NOT EXISTS published_version_id text`,
   `ALTER TABLE agents ADD COLUMN IF NOT EXISTS max_output_tokens integer`,
+  `ALTER TABLE agents ADD COLUMN IF NOT EXISTS concurrency integer NOT NULL DEFAULT 1`,
   `CREATE TABLE IF NOT EXISTS agent_versions (
     id text PRIMARY KEY,
     agent_id text NOT NULL,
@@ -171,10 +205,12 @@ export const SCHEMA_SQL = [
     max_usd_per_run double precision NOT NULL,
     max_usd_per_day double precision NOT NULL,
     max_output_tokens integer,
+    concurrency integer NOT NULL DEFAULT 1,
     created_at timestamptz NOT NULL,
     UNIQUE (agent_id, version)
   )`,
   `ALTER TABLE agent_versions ADD COLUMN IF NOT EXISTS max_output_tokens integer`,
+  `ALTER TABLE agent_versions ADD COLUMN IF NOT EXISTS concurrency integer NOT NULL DEFAULT 1`,
   `INSERT INTO agent_versions (
      id, agent_id, version, instructions, model_provider, model_name, tool_grants, triggers,
      approval_policy, max_steps, max_usd_per_run, max_usd_per_day, created_at
@@ -193,6 +229,10 @@ export const SCHEMA_SQL = [
     agent_id text NOT NULL,
     agent_version integer NOT NULL,
     agent_version_id text,
+    is_test boolean NOT NULL DEFAULT false,
+    tainted boolean NOT NULL DEFAULT false,
+    taint_sources jsonb NOT NULL DEFAULT '[]',
+    untrusted_nonce text,
     trigger text NOT NULL,
     input text NOT NULL,
     output text,
@@ -206,6 +246,10 @@ export const SCHEMA_SQL = [
     error text
   )`,
   `ALTER TABLE runs ADD COLUMN IF NOT EXISTS agent_version_id text`,
+  `ALTER TABLE runs ADD COLUMN IF NOT EXISTS is_test boolean NOT NULL DEFAULT false`,
+  `ALTER TABLE runs ADD COLUMN IF NOT EXISTS tainted boolean NOT NULL DEFAULT false`,
+  `ALTER TABLE runs ADD COLUMN IF NOT EXISTS taint_sources jsonb NOT NULL DEFAULT '[]'`,
+  `ALTER TABLE runs ADD COLUMN IF NOT EXISTS untrusted_nonce text`,
   `UPDATE runs AS r
      SET agent_version_id = v.id
      FROM agent_versions v

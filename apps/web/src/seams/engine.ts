@@ -15,7 +15,9 @@ export function createRunEngine(): RunEngine {
       id: "inngest",
       async enqueue(runId) {
         const { inngest } = await import("@/inngest/client");
-        await inngest.send({ name: "agent/run.requested", data: { runId } });
+        const { getStore } = await import("@/server/container");
+        const run = await (await getStore()).runs.get(runId);
+        await inngest.send({ name: "agent/run.requested", data: { runId, agentId: run?.agentId ?? runId } });
       },
       async signalApproval(input) {
         const { inngest } = await import("@/inngest/client");

@@ -35,7 +35,10 @@ export default async function RunsPage() {
                       {names.get(run.agentId) ?? "Agent"}
                     </Link>
                   </td>
-                  <td className="px-4 py-3">{run.status.replaceAll("_", " ")}</td>
+                  <td className="px-4 py-3">
+                    {run.status.replaceAll("_", " ")}
+                    {run.isTest ? " · Test" : ""}
+                  </td>
                   <td className="px-4 py-3">{run.trigger}</td>
                   <td className="px-4 py-3">{formatWhen(run.startedAt)}</td>
                   <td className="px-4 py-3 font-num">{formatUsd(run.costUsd)}</td>

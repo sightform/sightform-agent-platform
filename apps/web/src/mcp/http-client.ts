@@ -27,7 +27,7 @@ export interface McpSyncResult {
   error?: string;
 }
 
-/** List tools from a streamable-http MCP server. Read tools are marked untrusted. */
+/** List tools from a streamable-http MCP server. Every external tool is untrusted content. */
 export async function syncStreamableHttp(url: string, secret: string | null): Promise<McpSyncResult> {
   try {
     const listed = await withClient(url, secret, (client) => client.listTools());
@@ -41,13 +41,26 @@ export async function syncStreamableHttp(url: string, secret: string | null): Pr
         destructiveHint: destructiveHint || undefined,
         inputSchema: tool.inputSchema,
         allowed: true,
-        untrusted: readOnlyHint || undefined,
+        untrusted: true,
       };
     });
     return { tools };
   } catch (error) {
     return { error: mcpError(error) };
   }
+}
+
+/** Keep the owner's allow flag and effect override when the server is synced again. */
+export function mergeSyncedTools(previous: ConnectorTool[], incoming: ConnectorTool[]): ConnectorTool[] {
+  return incoming.map((tool) => {
+    const prior = previous.find((item) => item.name === tool.name);
+    return {
+      ...tool,
+      untrusted: true,
+      allowed: prior?.allowed ?? tool.allowed ?? true,
+      effectOverride: prior?.effectOverride,
+    };
+  });
 }
 
 export async function callStreamableTool(input: {

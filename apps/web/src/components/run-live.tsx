@@ -8,7 +8,7 @@ import { isTerminal } from "@/domain/types";
 import { decideApprovalAction } from "@/server/actions";
 import type { RunView } from "@/server/view";
 
-export function RunLive({ initial }: { initial: RunView }) {
+export function RunLive({ initial, embedded = false }: { initial: RunView; embedded?: boolean }) {
   const [data, setData] = useState(initial);
   const status = data.run.status;
   const cost = sumStepCosts(data.steps);
@@ -25,21 +25,27 @@ export function RunLive({ initial }: { initial: RunView }) {
 
   return (
     <div>
-      <p className="lg-subtitle">
-        <Link href="/runs" className="underline-offset-2 hover:underline">
-          Runs
-        </Link>
-        <span aria-hidden="true"> / </span>
-        <Link href={`/agents/${data.run.agentId}`} className="underline-offset-2 hover:underline">
-          {data.agentName}
-        </Link>
-      </p>
-      <div className="mt-2 flex flex-wrap items-end justify-between gap-3">
-        <h1 className="lg-title">Run</h1>
+      {embedded ? null : (
+        <p className="lg-subtitle">
+          <Link href="/runs" className="underline-offset-2 hover:underline">
+            Runs
+          </Link>
+          <span aria-hidden="true"> / </span>
+          <Link href={`/agents/${data.run.agentId}`} className="underline-offset-2 hover:underline">
+            {data.agentName}
+          </Link>
+        </p>
+      )}
+      <div className={embedded ? "flex flex-wrap items-end justify-between gap-3" : "mt-2 flex flex-wrap items-end justify-between gap-3"}>
+        {embedded ? <h2 className="text-[16px] text-lg-ink">Draft test</h2> : <h1 className="lg-title">Run</h1>}
         <p className="font-num text-[13px] text-lg-muted">
           {data.run.status.replaceAll("_", " ")} · version {data.run.agentVersion}
+          {data.run.tainted ? " · Outside content" : ""}
         </p>
       </div>
+      {data.run.tainted ? (
+        <p className="mt-3 text-[13px] text-lg-ink">Outside content from: {data.run.taintSources.join(", ") || "outside source"}</p>
+      ) : null}
 
       <div className="sf-plate mt-6 grid gap-4 p-4 sm:grid-cols-4">
         <Stat label="Status" value={data.run.status.replaceAll("_", " ")} />
@@ -90,6 +96,7 @@ export function RunLive({ initial }: { initial: RunView }) {
           <p className="whitespace-pre-wrap font-num text-[13px] text-lg-body">{data.pendingApproval.args}</p>
           <input type="hidden" name="runId" value={data.run.id} />
           <input type="hidden" name="approvalId" value={data.pendingApproval.id} />
+          {embedded ? <input type="hidden" name="returnTo" value={`/agents/${data.run.agentId}?test=${data.run.id}`} /> : null}
           <div className="flex gap-2">
             <Button type="submit" name="decision" value="approved" variant="black">
               Approve

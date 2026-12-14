@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { hashPassword, verifyPassword } from "@/domain/password";
-import type { Agent, AgentVersion, Approval, Connector, Org, Run, Step, StepDraft, User } from "@/domain/types";
+import type { Agent, AgentVersion, Approval, Connector, Org, Run, SettingsChange, Step, StepDraft, User } from "@/domain/types";
 import type { NewAgent, NewRun, RunPatch, Store } from "@/seams/store";
 import { snapshotAgent } from "./version-snapshot";
 
@@ -21,6 +21,7 @@ export function createMemoryStore(): Store {
   const steps: Step[] = [];
   const connectors: Connector[] = [];
   const approvals: Approval[] = [];
+  const settingsChanges: SettingsChange[] = [];
   const webhookSeen = new Set<string>();
 
   function mustRun(id: string): Run {
@@ -116,6 +117,14 @@ export function createMemoryStore(): Store {
         agent.updatedAt = version.createdAt;
         return agent;
       },
+      async snapshotDraft(id) {
+        const agent = agents.find((item) => item.id === id);
+        if (!agent) throw new Error(`Agent ${id} not found`);
+        const nextNumber = versions.filter((item) => item.agentId === id).reduce((max, item) => Math.max(max, item.version), 0) + 1;
+        const version = snapshotAgent(agent, nextNumber, new Date());
+        versions.push(version);
+        return version;
+      },
       async delete(id) {
         const index = agents.findIndex((item) => item.id === id);
         if (index < 0) return false;
@@ -174,12 +183,41 @@ export function createMemoryStore(): Store {
       async spendToday(agentId) {
         const start = startOfUtcDay();
         return runs
-          .filter((run) => (!agentId || run.agentId === agentId) && run.startedAt.getTime() >= start)
+          .filter((run) => !run.isTest && (!agentId || run.agentId === agentId) && run.startedAt.getTime() >= start)
           .reduce((sum, run) => sum + run.costUsd, 0);
       },
       async countToday(agentId) {
         const start = startOfUtcDay();
-        return runs.filter((run) => (!agentId || run.agentId === agentId) && run.startedAt.getTime() >= start).length;
+        return runs.filter((run) => !run.isTest && (!agentId || run.agentId === agentId) && run.startedAt.getTime() >= start).length;
+      },
+      async purgeBefore(cutoff) {
+        const doomed = new Set(
+          runs.filter((run) => run.status !== "waiting_approval" && run.startedAt.getTime() < cutoff.getTime()).map((run) => run.id),
+        );
+        const keptRuns = runs.filter((run) => !doomed.has(run.id));
+        runs.splice(0, runs.length, ...keptRuns);
+        const keptSteps = steps.filter((step) => !doomed.has(step.runId));
+        steps.splice(0, steps.length, ...keptSteps);
+        const keptApprovals = approvals.filter((item) => !doomed.has(item.runId));
+        approvals.splice(0, approvals.length, ...keptApprovals);
+        return doomed.size;
+      },
+    },
+    settingsChanges: {
+      async list() {
+        return [...settingsChanges].sort((a, b) => b.at.getTime() - a.at.getTime());
+      },
+      async record(input) {
+        const row: SettingsChange = {
+          id: randomUUID(),
+          userId: input.userId,
+          at: input.at ?? new Date(),
+          field: input.field,
+          oldValue: input.oldValue,
+          newValue: input.newValue,
+        };
+        settingsChanges.push(row);
+        return row;
       },
     },
     connectors: {
@@ -279,6 +317,7 @@ function runFrom(input: NewRun): Run {
     agentVersionId: input.agentVersionId,
     trigger: input.trigger,
     input: input.input,
+    isTest: input.isTest,
     status: "queued",
     startedAt: new Date(),
     costUsd: 0,
@@ -298,4 +337,7 @@ function applyRunPatch(run: Run, patch: RunPatch) {
   if (patch.traceId !== undefined) run.traceId = patch.traceId;
   if (patch.error !== undefined) run.error = patch.error;
   if (patch.startedAt !== undefined) run.startedAt = patch.startedAt;
+  if (patch.tainted !== undefined) run.tainted = patch.tainted;
+  if (patch.taintSources !== undefined) run.taintSources = patch.taintSources;
+  if (patch.untrustedNonce !== undefined) run.untrustedNonce = patch.untrustedNonce;
 }
