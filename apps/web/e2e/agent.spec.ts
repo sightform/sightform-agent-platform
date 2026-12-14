@@ -342,14 +342,32 @@ test("add a streamable HTTP connector and sync its tools", async ({ page }) => {
 
 test("a draft test stays on the agent page", async ({ page, browserName }) => {
   await signIn(page);
+  const agentName = named("Draft test", browserName);
   await page.getByRole("link", { name: "New agent" }).first().click();
-  await page.getByLabel("Name").fill(named("Draft test", browserName));
+  await page.getByLabel("Name").fill(agentName);
   await page.getByLabel("Instructions").fill("Summarize the task in one sentence. Do not call tools.");
   await page.getByRole("button", { name: "Save draft" }).click();
   await expect(page.getByRole("button", { name: "Test draft" })).toBeVisible();
   await page.getByRole("button", { name: "Test draft" }).click();
   await expect(page).toHaveURL(/\/agents\/.+\?test=/);
   await expect(page.getByRole("listitem").getByText("Draft ready")).toBeVisible({ timeout: 20_000 });
+  await page.getByRole("link", { name: "Runs", exact: true }).click();
+  await page.getByRole("link", { name: agentName }).click();
+  await expect(page.getByText(/· Test ·/)).toBeVisible();
+});
+
+test("long model output stays folded until it is opened", async ({ page, browserName }) => {
+  await signIn(page);
+  await page.getByRole("link", { name: "New agent" }).first().click();
+  await page.getByLabel("Name").fill(named("Long output", browserName));
+  await page.getByLabel("Instructions").fill("Answer in one short paragraph.");
+  await page.getByRole("button", { name: "Activate" }).click();
+  await page.locator("form").filter({ has: page.getByRole("button", { name: "Run", exact: true }) }).getByLabel("Input").fill("e2e-long-output");
+  await page.getByRole("button", { name: "Run" }).click();
+  await expect(page.getByRole("button", { name: "Show full output" }).first()).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByText("wiki line 50")).toHaveCount(0);
+  await page.getByRole("button", { name: "Show full output" }).first().click();
+  await expect(page.getByText("wiki line 50")).toBeVisible();
 });
 
 test("an owner can change the daily cap", async ({ page }) => {

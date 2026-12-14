@@ -130,7 +130,8 @@ export function mockTurn(
     inputTokens: { total: tokensIn, noCache: tokensIn, cacheRead: 0, cacheWrite: 0 },
     outputTokens: { total: tokensOut, text: tokensOut, reasoning: 0 },
   };
-  const offered = options.tools?.some((item) => item.name) ?? false;
+  const long = JSON.stringify(options.prompt ?? "").includes("e2e-long-output");
+  const offered = !long && (options.tools?.some((item) => item.name) ?? false);
   const answered = toolResultsIn(options.prompt);
   const next = offered ? DEMO_TOOL_ORDER.find((name) => !answered.has(name)) : undefined;
   if (next) {
@@ -149,7 +150,12 @@ export function mockTurn(
     };
   }
   return {
-    content: [{ type: "text" as const, text: overrides?.text ?? MOCK_TEXT }],
+    content: [
+      {
+        type: "text" as const,
+        text: long ? Array.from({ length: 50 }, (_, index) => `wiki line ${index + 1}`).join("\n") : (overrides?.text ?? MOCK_TEXT),
+      },
+    ],
     finishReason: { unified: "stop" as const, raw: undefined },
     usage,
     warnings: [],

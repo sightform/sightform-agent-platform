@@ -5,6 +5,7 @@ import Link from "next/link";
 import { Button } from "@sightform/ui";
 import { formatDuration, formatUsd, formatWhen, sumStepCosts } from "@/domain/cost";
 import { isTerminal } from "@/domain/types";
+import { outputOverflows, outputPreview } from "@/components/output-fold";
 import { decideApprovalAction } from "@/server/actions";
 import type { RunView } from "@/server/view";
 
@@ -39,7 +40,8 @@ export function RunLive({ initial, embedded = false }: { initial: RunView; embed
       <div className={embedded ? "flex flex-wrap items-end justify-between gap-3" : "mt-2 flex flex-wrap items-end justify-between gap-3"}>
         {embedded ? <h2 className="text-[16px] text-lg-ink">Draft test</h2> : <h1 className="lg-title">Run</h1>}
         <p className="font-num text-[13px] text-lg-muted">
-          {data.run.status.replaceAll("_", " ")} · version {data.run.agentVersion}
+          {data.run.status.replaceAll("_", " ")}
+          {data.run.isTest ? " · Test" : ""} · version {data.run.agentVersion}
           {data.run.tainted ? " · Outside content" : ""}
         </p>
       </div>
@@ -79,9 +81,9 @@ export function RunLive({ initial, embedded = false }: { initial: RunView; embed
                   {step.ms !== undefined ? `${step.ms}ms` : ""}
                 </p>
               </div>
-              {step.kind === "llm" ? <p className="mt-2 whitespace-pre-wrap text-[14px] text-lg-body">{step.text}</p> : null}
+              {step.kind === "llm" && step.text ? <FoldedOutput text={step.text} /> : null}
               {step.kind === "error" ? <p className="mt-2 text-[14px] text-lg-body">{step.message}</p> : null}
-              {step.kind === "tool" && step.detail ? <p className="mt-2 whitespace-pre-wrap text-[14px] text-lg-body">{step.detail}</p> : null}
+              {step.kind === "tool" && step.detail ? <FoldedOutput text={step.detail} /> : null}
               {step.kind === "approval" ? <p className="mt-2 text-[14px] text-lg-body">{step.detail ?? "Waiting for approval"}</p> : null}
             </li>
           ))
@@ -110,10 +112,29 @@ export function RunLive({ initial, embedded = false }: { initial: RunView; embed
       {data.run.output ? (
         <>
           <h2 className="mt-8 text-[18px] text-lg-ink">Result</h2>
-          <p className="sf-plate mt-2 whitespace-pre-wrap p-4 text-[14px] text-lg-body">{data.run.output}</p>
+          <div className="sf-plate mt-2 p-4">
+            <FoldedOutput text={data.run.output} />
+          </div>
         </>
       ) : null}
       {data.run.error ? <p className="mt-4 text-[13px] text-lg-ink">{data.run.error}</p> : null}
+    </div>
+  );
+}
+
+function FoldedOutput({ text }: { text: string }) {
+  const [open, setOpen] = useState(false);
+  if (!outputOverflows(text)) return <p className="mt-2 whitespace-pre-wrap text-[14px] text-lg-body">{text}</p>;
+  return (
+    <div className="mt-2">
+      {open ? (
+        <div className="max-h-80 overflow-y-auto whitespace-pre-wrap text-[14px] text-lg-body">{text}</div>
+      ) : (
+        <p className="whitespace-pre-wrap text-[14px] text-lg-body">{outputPreview(text)}</p>
+      )}
+      <Button type="button" variant="ghost" size="sm" className="mt-2" onClick={() => setOpen((value) => !value)}>
+        {open ? "Hide full output" : "Show full output"}
+      </Button>
     </div>
   );
 }
