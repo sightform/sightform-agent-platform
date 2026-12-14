@@ -1,6 +1,15 @@
+# Patterns without a slash only match the build-context root on some Docker
+# versions. Name every tree pnpm creates so a Mac checkout cannot be copied in.
 node_modules
+**/node_modules
+apps/web/node_modules
+packages/ui/node_modules
 .next
+**/.next
+apps/web/.next
 .data
+**/.data
+apps/web/.data
 .git
 playwright-report
 test-results
@@ -8,3 +17,5 @@ test-results
 !README.md
 .env
 .env.local
+.env.*
+!.env.example

@@ -87,6 +87,8 @@ export interface AgentLimits {
   maxSteps: number;
   maxUsdPerRun: number;
   maxUsdPerDay: number;
+  /** When set, overrides MODEL_MAX_OUTPUT_TOKENS for this agent. */
+  maxOutputTokens?: number;
 }
 
 /** Immutable snapshot written by Activate. Runs execute this, not the editable draft. */

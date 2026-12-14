@@ -99,6 +99,7 @@ The audit script is the one shipped with the UI kit. It needs the app running an
 | `MODEL_BASE_URL` | `https://api.openai.com/v1` | OpenAI-compatible and Azure base URL. Not used by llamacpp. |
 | `LLAMACPP_BASE_URL` | `http://host.docker.internal:8090/v1` | OpenAI-compatible base for llama-server, LM Studio (`:1234/v1`), or Ollama (`:11434/v1`). No API key. llama-server needs `--jinja`. |
 | `LLAMACPP_MODEL` | empty | Optional. Empty reads the first id from `GET /v1/models`. Set it for a router or multi-model server. |
+| `MODEL_MAX_OUTPUT_TOKENS` | `2048` for llamacpp, `1024` otherwise | Completion cap for each model step. An agent field overrides it. Empty text with finish reason `length` fails the run. |
 | `RUN_ENGINE` | `inline` | `inline` or `inngest`. |
 | `INNGEST_EVENT_KEY` | dev hex | Event key. Even-length hex. Replace before a real deploy. |
 | `INNGEST_SIGNING_KEY` | dev hex | Signing key. Even-length hex. Replace before a real deploy. |

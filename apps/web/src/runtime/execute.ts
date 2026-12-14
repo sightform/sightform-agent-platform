@@ -17,12 +17,12 @@ import { gateTool, redactSecret, toolEffect } from "@/gateway/policy";
 import { callStreamableTool, mcpCallTimeoutMs } from "@/mcp/http-client";
 import { callMockTool, MOCK_CONNECTOR_ID } from "@/mcp/mock-server";
 import { approvalTimeoutMs, outcomeFromWait, type WaitEvent } from "@/runtime/approval-wait";
+import { outputLimitMessage, resolveMaxOutputTokens } from "@/runtime/output-tokens";
 import { sweepStaleRuns } from "@/runtime/stale";
 import type { ModelProvider } from "@/seams/model";
 import type { SecretStore } from "@/seams/secrets";
 import type { Store } from "@/seams/store";
 
-const MAX_OUTPUT_TOKENS = 256;
 const NOT_GRANTED = "Not granted to this agent";
 
 export interface ExecuteDeps {
@@ -98,7 +98,8 @@ async function runLoop(runId: string, deps: ExecuteDeps, span: Span): Promise<Ru
     return fail(store, run.id, message);
   }
   const price = models.price(snapshot.model);
-  const estimate = estimateCallUsd(snapshot.instructions.length + run.input.length, MAX_OUTPUT_TOKENS, price);
+  const maxOutputTokens = resolveMaxOutputTokens(models.id, snapshot.limits.maxOutputTokens);
+  const estimate = estimateCallUsd(snapshot.instructions.length + run.input.length, maxOutputTokens, price);
   const connectors = await store.connectors.list();
   const tools = toolsFor(snapshot.tools, connectors);
   const secrets = deps.secrets;
@@ -121,19 +122,21 @@ async function runLoop(runId: string, deps: ExecuteDeps, span: Span): Promise<Ru
       let text = "";
       let tokensIn = 0;
       let tokensOut = 0;
+      let finish = "";
       let calls: ToolRequest[] = [];
       try {
         const result = await generateText({
           model,
           system: snapshot.instructions,
           messages,
-          maxOutputTokens: MAX_OUTPUT_TOKENS,
+          maxOutputTokens,
           ...(Object.keys(tools).length > 0 ? { tools } : {}),
         });
         text = result.text;
         tokensIn = result.usage.inputTokens ?? 0;
         tokensOut = result.usage.outputTokens ?? 0;
         calls = result.toolCalls.map((call) => ({ toolCallId: call.toolCallId, toolName: call.toolName, input: call.input }));
+        finish = result.finishReason;
       } finally {
         llmSpan.end();
       }
@@ -158,6 +161,11 @@ async function runLoop(runId: string, deps: ExecuteDeps, span: Span): Promise<Ru
         tokensOut: run.tokensOut + tokensOut,
       });
       const over = spent > snapshot.limits.maxUsdPerRun + 1e-9;
+      if (calls.length === 0 && !text.trim() && finish === "length") {
+        const message = outputLimitMessage(maxOutputTokens);
+        await store.runs.appendStep(run.id, { kind: "error", message, ms: 0, startedAt: ended, endedAt: ended });
+        return fail(store, run.id, message);
+      }
       if (calls.length === 0 || over) {
         return store.runs.update(run.id, {
           status: over ? "budget_exceeded" : "succeeded",

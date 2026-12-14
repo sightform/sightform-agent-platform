@@ -95,6 +95,20 @@ export default async function AgentPage({
           <Input id="maxSteps" name="maxSteps" type="number" min="1" max="100" step="1" defaultValue={agent.limits.maxSteps} required disabled={!writable} />
         </div>
         <div className="grid gap-1.5">
+          <Label htmlFor="maxOutputTokens">Max output tokens</Label>
+          <Input
+            id="maxOutputTokens"
+            name="maxOutputTokens"
+            type="number"
+            min="16"
+            max="128000"
+            step="1"
+            placeholder="Provider default"
+            defaultValue={agent.limits.maxOutputTokens ?? ""}
+            disabled={!writable}
+          />
+        </div>
+        <div className="grid gap-1.5">
           <Label htmlFor="runCapUsd">Run cap (USD)</Label>
           <Input
             id="runCapUsd"

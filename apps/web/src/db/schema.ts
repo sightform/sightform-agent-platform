@@ -31,6 +31,7 @@ export const agentsTable = pgTable("agents", {
   maxSteps: integer("max_steps").notNull(),
   maxUsdPerRun: doublePrecision("max_usd_per_run").notNull(),
   maxUsdPerDay: doublePrecision("max_usd_per_day").notNull(),
+  maxOutputTokens: integer("max_output_tokens"),
   status: text("status").notNull().$type<AgentStatus>(),
   version: integer("version").notNull(),
   publishedVersionId: text("published_version_id"),
@@ -51,6 +52,7 @@ export const agentVersionsTable = pgTable("agent_versions", {
   maxSteps: integer("max_steps").notNull(),
   maxUsdPerRun: doublePrecision("max_usd_per_run").notNull(),
   maxUsdPerDay: doublePrecision("max_usd_per_day").notNull(),
+  maxOutputTokens: integer("max_output_tokens"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull(),
 });
 
@@ -146,6 +148,7 @@ export const SCHEMA_SQL = [
     max_steps integer NOT NULL,
     max_usd_per_run double precision NOT NULL,
     max_usd_per_day double precision NOT NULL,
+    max_output_tokens integer,
     status text NOT NULL,
     version integer NOT NULL,
     published_version_id text,
@@ -153,6 +156,7 @@ export const SCHEMA_SQL = [
     updated_at timestamptz NOT NULL
   )`,
   `ALTER TABLE agents ADD COLUMN IF NOT EXISTS published_version_id text`,
+  `ALTER TABLE agents ADD COLUMN IF NOT EXISTS max_output_tokens integer`,
   `CREATE TABLE IF NOT EXISTS agent_versions (
     id text PRIMARY KEY,
     agent_id text NOT NULL,
@@ -166,9 +170,11 @@ export const SCHEMA_SQL = [
     max_steps integer NOT NULL,
     max_usd_per_run double precision NOT NULL,
     max_usd_per_day double precision NOT NULL,
+    max_output_tokens integer,
     created_at timestamptz NOT NULL,
     UNIQUE (agent_id, version)
   )`,
+  `ALTER TABLE agent_versions ADD COLUMN IF NOT EXISTS max_output_tokens integer`,
   `INSERT INTO agent_versions (
      id, agent_id, version, instructions, model_provider, model_name, tool_grants, triggers,
      approval_policy, max_steps, max_usd_per_run, max_usd_per_day, created_at

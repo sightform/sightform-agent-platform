@@ -9,6 +9,7 @@ import { APPROVAL_TIMEOUT_MESSAGE, DEFAULT_MAX_STEPS, PAUSE_ALL_MESSAGE } from "
 import { createMemoryStore } from "@/db/memory-store";
 import { mockTurn, type ModelProvider } from "@/seams/model";
 import { executeAgentRun } from "./execute";
+import { outputLimitMessage } from "./output-tokens";
 
 const exporter = new InMemorySpanExporter();
 const provider = new NodeTracerProvider({ spanProcessors: [new SimpleSpanProcessor(exporter)] });
@@ -71,7 +72,7 @@ describe("agent run", () => {
 
   it("marks the run budget_exceeded when the actual cost lands over the cap", async () => {
     const { store, models, calls } = await fixture({
-      cap: 0.001,
+      cap: 0.05,
       price: { inUsdPer1M: 1, outUsdPer1M: 1 },
       tokensIn: 10,
       tokensOut: 10_000_000,
@@ -443,6 +444,99 @@ describe("agent run", () => {
     expect(finished?.status).toBe("succeeded");
     expect(seen).toContain("PINNED-INSTRUCTION");
     expect(seen).not.toContain("EDITED-INSTRUCTION");
+  });
+
+  it("sends the llamacpp default, then a per-agent output cap", async () => {
+    const previous = process.env.MODEL_MAX_OUTPUT_TOKENS;
+    delete process.env.MODEL_MAX_OUTPUT_TOKENS;
+    try {
+      const store = createMemoryStore();
+      await store.org.save({ name: "Sightform", dailyCapUsd: 25, defaultRunCapUsd: 1, traceRetentionDays: 14, paused: false });
+      const seen: number[] = [];
+      const model = new MockLanguageModelV3({
+        provider: "fake",
+        modelId: "fake-1",
+        doGenerate: async (options) => {
+          seen.push(options.maxOutputTokens ?? 0);
+          return mockTurn(options, { text: "Done", tokensIn: 1, tokensOut: 1 });
+        },
+      });
+      const models: ModelProvider = {
+        id: "llamacpp",
+        async getModel() {
+          return model as unknown as LanguageModel;
+        },
+        async listModels() {
+          return [];
+        },
+        price() {
+          return { inUsdPer1M: 0, outUsdPer1M: 0 };
+        },
+      };
+      const plain = await store.agents.create({
+        name: "Plain",
+        instructions: "Be brief.",
+        model: { provider: "llamacpp", model: "local" },
+        limits: { maxSteps: 4, maxUsdPerRun: 10, maxUsdPerDay: 25 },
+      });
+      const capped = await store.agents.create({
+        name: "Capped",
+        instructions: "Be brief.",
+        model: { provider: "llamacpp", model: "local" },
+        limits: { maxSteps: 4, maxUsdPerRun: 10, maxUsdPerDay: 25, maxOutputTokens: 1500 },
+      });
+      const first = await store.runs.create({ agentId: plain.id, agentVersion: plain.version, trigger: "manual", input: "Go" });
+      const second = await store.runs.create({ agentId: capped.id, agentVersion: capped.version, trigger: "manual", input: "Go" });
+      expect((await executeAgentRun(first.id, { store, models }))?.status).toBe("succeeded");
+      expect((await executeAgentRun(second.id, { store, models }))?.status).toBe("succeeded");
+      expect(seen).toEqual([2048, 1500]);
+    } finally {
+      if (previous === undefined) delete process.env.MODEL_MAX_OUTPUT_TOKENS;
+      else process.env.MODEL_MAX_OUTPUT_TOKENS = previous;
+    }
+  });
+
+  it("fails when the model returns empty text because it hit the output limit", async () => {
+    const store = createMemoryStore();
+    await store.org.save({ name: "Sightform", dailyCapUsd: 25, defaultRunCapUsd: 1, traceRetentionDays: 14, paused: false });
+    const agent = await store.agents.create({
+      name: "Short",
+      instructions: "Think.",
+      model: { provider: "llamacpp", model: "local" },
+      limits: { maxSteps: 4, maxUsdPerRun: 10, maxUsdPerDay: 25, maxOutputTokens: 256 },
+    });
+    const run = await store.runs.create({ agentId: agent.id, agentVersion: agent.version, trigger: "manual", input: "Go" });
+    const model = new MockLanguageModelV3({
+      provider: "fake",
+      modelId: "fake-1",
+      doGenerate: async () => ({
+        content: [{ type: "text" as const, text: "" }],
+        finishReason: { unified: "length" as const, raw: undefined },
+        usage: {
+          inputTokens: { total: 20, noCache: 20, cacheRead: 0, cacheWrite: 0 },
+          outputTokens: { total: 256, text: 0, reasoning: 256 },
+        },
+        warnings: [],
+      }),
+    });
+    const models: ModelProvider = {
+      id: "llamacpp",
+      async getModel() {
+        return model as unknown as LanguageModel;
+      },
+      async listModels() {
+        return [];
+      },
+      price() {
+        return { inUsdPer1M: 0, outUsdPer1M: 0 };
+      },
+    };
+    const finished = await executeAgentRun(run.id, { store, models });
+    expect(finished?.status).toBe("failed");
+    expect(finished?.error).toBe(outputLimitMessage(256));
+    expect(finished?.output).toBeUndefined();
+    const steps = await store.runs.steps(run.id);
+    expect(steps.some((step) => step.kind === "error" && step.message === outputLimitMessage(256))).toBe(true);
   });
 });
 

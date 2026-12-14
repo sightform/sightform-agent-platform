@@ -49,13 +49,21 @@ function parseTrigger(formData: FormData): Trigger | string {
   return "Pick a trigger.";
 }
 
-function formError(name: string, instructions: string, model: ModelRef | null, runCap: number, maxSteps: number): string | null {
+function formError(name: string, instructions: string, model: ModelRef | null, runCap: number, maxSteps: number, maxOutput: number | undefined | string): string | null {
   if (!name || name.length > 80) return "Name is required (80 characters max).";
   if (!instructions || instructions.length > 8000) return "Instructions are required.";
   if (!model) return "Pick a model.";
   if (!Number.isFinite(runCap) || runCap <= 0 || runCap > 100000) return "Run cap must be a positive USD amount.";
   if (!Number.isInteger(maxSteps) || maxSteps < 1 || maxSteps > 100) return "Max steps must be a whole number from 1 to 100.";
+  if (typeof maxOutput === "string") return maxOutput;
   return null;
+}
+
+function parseMaxOutput(value: FormDataEntryValue | null): number | undefined | string {
+  if (value == null || String(value).trim() === "") return undefined;
+  const parsed = Number(value);
+  if (!Number.isInteger(parsed) || parsed < 16 || parsed > 128000) return "Max output tokens must be a whole number from 16 to 128000.";
+  return parsed;
 }
 
 function parseSteps(value: FormDataEntryValue | null): number {
@@ -89,8 +97,9 @@ export async function createAgentAction(formData: FormData): Promise<void> {
   const model = parseModel(String(formData.get("model") ?? ""));
   const runCap = Number(formData.get("runCapUsd"));
   const maxSteps = parseSteps(formData.get("maxSteps"));
+  const maxOutput = parseMaxOutput(formData.get("maxOutputTokens"));
   const trigger = parseTrigger(formData);
-  const error = formError(name, instructions, model, runCap, maxSteps) ?? (typeof trigger === "string" ? trigger : null);
+  const error = formError(name, instructions, model, runCap, maxSteps, maxOutput) ?? (typeof trigger === "string" ? trigger : null);
   const availability = model ? await allowed(model) : "Pick a model.";
   if (error || !model || typeof trigger === "string" || availability !== true) {
     const message = error ?? (typeof availability === "string" ? availability : "That model is not available.");
@@ -106,7 +115,7 @@ export async function createAgentAction(formData: FormData): Promise<void> {
     status: activate ? "active" : "draft",
     tools: parseGrants(formData),
     triggers: [trigger],
-    limits: { maxSteps, maxUsdPerRun: runCap, maxUsdPerDay: org?.dailyCapUsd ?? 25 },
+    limits: { maxSteps, maxUsdPerRun: runCap, maxUsdPerDay: org?.dailyCapUsd ?? 25, maxOutputTokens: typeof maxOutput === "number" ? maxOutput : undefined },
   });
   redirect(`/agents/${agent.id}`);
 }
@@ -121,7 +130,8 @@ export async function updateAgentAction(formData: FormData): Promise<void> {
   const model = parseModel(String(formData.get("model") ?? ""));
   const runCap = Number(formData.get("runCapUsd"));
   const maxSteps = parseSteps(formData.get("maxSteps"));
-  const error = formError(name, instructions, model, runCap, maxSteps);
+  const maxOutput = parseMaxOutput(formData.get("maxOutputTokens"));
+  const error = formError(name, instructions, model, runCap, maxSteps, maxOutput);
   const availability = model ? await allowed(model) : "Pick a model.";
   if (error || !model || availability !== true) {
     const message = error ?? (typeof availability === "string" ? availability : "That model is not available.");
@@ -135,7 +145,7 @@ export async function updateAgentAction(formData: FormData): Promise<void> {
     instructions,
     model,
     tools: parseGrants(formData),
-    limits: { ...current.limits, maxSteps, maxUsdPerRun: runCap },
+    limits: { ...current.limits, maxSteps, maxUsdPerRun: runCap, maxOutputTokens: typeof maxOutput === "number" ? maxOutput : undefined },
   });
   if (formData.get("intent") === "activate") await store.agents.activate(id);
   redirect(`/agents/${id}?saved=1`);

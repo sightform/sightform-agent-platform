@@ -128,6 +128,7 @@ function buildStore(db: DB): Store {
           maxSteps: input.limits.maxSteps,
           maxUsdPerRun: input.limits.maxUsdPerRun,
           maxUsdPerDay: input.limits.maxUsdPerDay,
+          maxOutputTokens: input.limits.maxOutputTokens ?? null,
           status: input.status ?? "active",
           version: 0,
           publishedVersionId: null,
@@ -160,6 +161,7 @@ function buildStore(db: DB): Store {
             maxSteps: next.limits.maxSteps,
             maxUsdPerRun: next.limits.maxUsdPerRun,
             maxUsdPerDay: next.limits.maxUsdPerDay,
+            maxOutputTokens: next.limits.maxOutputTokens ?? null,
             status: next.status,
             toolGrants: next.tools,
             triggers: next.triggers,
@@ -403,7 +405,7 @@ function toAgent(row: typeof agentsTable.$inferSelect): Agent {
     tools: row.toolGrants,
     triggers: row.triggers,
     approval: row.approvalPolicy,
-    limits: { maxSteps: row.maxSteps, maxUsdPerRun: row.maxUsdPerRun, maxUsdPerDay: row.maxUsdPerDay },
+    limits: { maxSteps: row.maxSteps, maxUsdPerRun: row.maxUsdPerRun, maxUsdPerDay: row.maxUsdPerDay, maxOutputTokens: row.maxOutputTokens ?? undefined },
     status: row.status,
     version: row.version,
     publishedVersionId: row.publishedVersionId ?? undefined,
@@ -422,7 +424,7 @@ function toVersion(row: typeof agentVersionsTable.$inferSelect): AgentVersion {
     tools: row.toolGrants,
     triggers: row.triggers,
     approval: row.approvalPolicy,
-    limits: { maxSteps: row.maxSteps, maxUsdPerRun: row.maxUsdPerRun, maxUsdPerDay: row.maxUsdPerDay },
+    limits: { maxSteps: row.maxSteps, maxUsdPerRun: row.maxUsdPerRun, maxUsdPerDay: row.maxUsdPerDay, maxOutputTokens: row.maxOutputTokens ?? undefined },
     createdAt: row.createdAt,
   };
 }
@@ -442,6 +444,7 @@ async function publishVersion(db: DB, agent: Agent, version: number, now: Date, 
     maxSteps: snapshot.limits.maxSteps,
     maxUsdPerRun: snapshot.limits.maxUsdPerRun,
     maxUsdPerDay: snapshot.limits.maxUsdPerDay,
+    maxOutputTokens: snapshot.limits.maxOutputTokens ?? null,
     createdAt: snapshot.createdAt,
   });
   await db
