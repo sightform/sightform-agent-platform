@@ -22,6 +22,7 @@ export function createMemoryStore(): Store {
   const connectors: Connector[] = [];
   const approvals: Approval[] = [];
   const settingsChanges: SettingsChange[] = [];
+  const secretBlobs = new Map<string, string>();
   const webhookSeen = new Set<string>();
 
   function mustRun(id: string): Run {
@@ -274,6 +275,17 @@ export function createMemoryStore(): Store {
       },
       async forAgent(agentId) {
         return versions.filter((item) => item.agentId === agentId).sort((a, b) => a.version - b.version);
+      },
+    },
+    secretBlobs: {
+      async get(key) {
+        return secretBlobs.get(key) ?? null;
+      },
+      async set(key, ciphertext) {
+        secretBlobs.set(key, ciphertext);
+      },
+      async delete(key) {
+        secretBlobs.delete(key);
       },
     },
     webhooks: {

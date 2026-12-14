@@ -1,5 +1,5 @@
 import { boolean, doublePrecision, integer, jsonb, pgTable, text, timestamp } from "drizzle-orm/pg-core";
-import type { AgentLimits, AgentStatus, ApprovalPolicy, ConnectorTool, ModelRef, Role, ToolGrant, Trigger } from "@/domain/types";
+import type { AgentLimits, AgentStatus, ApprovalPolicy, ConnectorOAuth, ConnectorTool, ModelRef, Role, ToolGrant, Trigger } from "@/domain/types";
 
 export const orgTable = pgTable("org", {
   id: text("id").primaryKey(),
@@ -97,6 +97,8 @@ export const connectorsTable = pgTable("connectors", {
   name: text("name").notNull(),
   url: text("url").notNull(),
   authSecretKey: text("auth_secret_key"),
+  authType: text("auth_type").notNull().default("none"),
+  oauth: jsonb("oauth").$type<ConnectorOAuth | null>(),
   tools: jsonb("tools").notNull().$type<ConnectorTool[]>(),
   status: text("status").notNull(),
   statusMessage: text("status_message"),
@@ -124,6 +126,12 @@ export const webhookReceiptsTable = pgTable("webhook_receipts", {
   agentId: text("agent_id").notNull(),
   signature: text("signature").notNull(),
   seenAt: timestamp("seen_at", { withTimezone: true }).notNull(),
+});
+
+export const secretBlobsTable = pgTable("secret_blobs", {
+  key: text("key").primaryKey(),
+  ciphertext: text("ciphertext").notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull(),
 });
 
 export const stepsTable = pgTable("steps", {
@@ -270,12 +278,21 @@ export const SCHEMA_SQL = [
     name text NOT NULL,
     url text NOT NULL,
     auth_secret_key text,
+    auth_type text NOT NULL DEFAULT 'none',
+    oauth jsonb,
     tools jsonb NOT NULL,
     status text NOT NULL,
     status_message text,
     last_sync_at timestamptz
   )`,
   `ALTER TABLE connectors ADD COLUMN IF NOT EXISTS status_message text`,
+  `ALTER TABLE connectors ADD COLUMN IF NOT EXISTS auth_type text NOT NULL DEFAULT 'none'`,
+  `ALTER TABLE connectors ADD COLUMN IF NOT EXISTS oauth jsonb`,
+  `CREATE TABLE IF NOT EXISTS secret_blobs (
+    key text PRIMARY KEY,
+    ciphertext text NOT NULL,
+    updated_at timestamptz NOT NULL
+  )`,
   `CREATE TABLE IF NOT EXISTS approvals (
     id text PRIMARY KEY,
     run_id text NOT NULL,

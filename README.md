@@ -159,6 +159,20 @@ The nonce is random per run. A copy of the open or close marker inside the conte
 
 The run is marked tainted, with the list of sources, as soon as that content enters its context. While it is tainted, every write-capable tool call needs approval even when the grant is Auto. Write-capable means a destructive hint, a missing or false read-only hint, an owner override of Write or Destructive, or a mock send, spend, or delete. Deny still denies. The approval record and the card show `Run contains outside content from: ...` and the exact arguments. The run page badges tainted runs. Mock tool results, manual input, and scheduled input are not outside content.
 
+## Connectors and OAuth
+
+Connectors are streamable HTTP MCP servers. On the Connectors page the auth type is None, Bearer from env var, or OAuth.
+
+Bearer stores only the env var name. OAuth follows the MCP authorization spec:
+
+1. The server answers an unauthenticated call with `401` and a `WWW-Authenticate` header that points at protected-resource metadata (RFC 9728). If that header is missing, Sightform tries the well-known resource URL.
+2. Authorization-server metadata is read from RFC 8414, then from the OpenID Connect discovery document if that is absent.
+3. When the server publishes a registration endpoint, Sightform registers a client (RFC 7591). Otherwise enter a client id and, if the server issued one, a client secret. The secret is written through the secret store, not into the connector row.
+4. Sign in is authorization code with PKCE S256. The authorize and token requests include the `resource` parameter (RFC 8707). The callback is `/api/connectors/oauth/callback`, and it rejects a `state` that was not stored for this sign-in. Set `APP_ORIGIN` to the browser origin (for example `http://127.0.0.1:3000`) when the process is reached through a different host than it advertises.
+5. Access and refresh tokens are encrypted with `AUTH_SECRET` and stored as ciphertext. A call refreshes once when the access token is inside a minute of expiry, and once more if the server returns 401. A revoked refresh token marks the connector Needs sign-in. The run fails with `Connector <name> needs sign-in` and does not retry again. Disconnect revokes the refresh token and the access token when a revocation endpoint exists.
+
+A public server you can try without an account is `https://www.anahana.com/mcp`. It registers clients dynamically and approves the browser redirect with no login. Add it as OAuth, leave the client id empty, and choose Sign in.
+
 ## The four seams
 
 Code lives in `apps/web/src/seams`. The agent runtime (`src/runtime/execute.ts`) does not import a vendor SDK.

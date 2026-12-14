@@ -1,6 +1,7 @@
 import { createHmac } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { expect, type Page, test } from "@playwright/test";
+import { startOAuthFixture } from "../src/mcp/oauth-fixture";
 import { startMcpFixture } from "../src/mcp/test-server";
 
 const artifactsDir = process.env.E2E_ARTIFACTS_DIR || "/opt/cursor/artifacts";
@@ -368,6 +369,27 @@ test("long model output stays folded until it is opened", async ({ page, browser
   await expect(page.getByText("wiki line 50")).toHaveCount(0);
   await page.getByRole("button", { name: "Show full output" }).first().click();
   await expect(page.getByText("wiki line 50")).toBeVisible();
+});
+
+test("an oauth connector signs in against a local authorization server", async ({ page }) => {
+  const fixture = await startOAuthFixture();
+  try {
+    await signIn(page);
+    await page.getByRole("link", { name: "Connectors", exact: true }).click();
+    await page.getByLabel("Name").fill("OAuth wiki");
+    await page.getByLabel("URL").fill(fixture.mcpUrl);
+    await page.getByLabel("Auth", { exact: true }).selectOption("oauth");
+    await page.getByRole("button", { name: "Add connector" }).click();
+    const card = page.locator("li").filter({ hasText: "OAuth wiki" });
+    await expect(card.getByText("Needs sign-in", { exact: true })).toBeVisible();
+    await card.getByRole("link", { name: "Sign in" }).click();
+    await expect(card.getByText("Connected", { exact: true })).toBeVisible({ timeout: 20_000 });
+    await expect(card.getByText("read_wiki_contents")).toBeVisible();
+    await card.getByRole("button", { name: "Disconnect" }).click();
+    await expect(card.getByText("Needs sign-in", { exact: true })).toBeVisible();
+  } finally {
+    await fixture.close();
+  }
 });
 
 test("an owner can change the daily cap", async ({ page }) => {

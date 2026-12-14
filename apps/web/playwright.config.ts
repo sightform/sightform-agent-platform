@@ -37,6 +37,7 @@ export default defineConfig({
           MOCK_MODEL_DELAY_MS: "600",
           OTEL_LOG_SPANS: "0",
           OTEL_SDK_DISABLED: "0",
+          APP_ORIGIN: `http://127.0.0.1:${port}`,
         },
       },
   projects: [

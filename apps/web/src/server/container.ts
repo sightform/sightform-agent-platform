@@ -1,7 +1,7 @@
 import { createLocalAuth, createOidcAuth, authSecret, type AuthProvider } from "@/seams/auth";
 import { createRunEngine, type RunEngine } from "@/seams/engine";
 import { createModelProvider, type ModelProvider } from "@/seams/model";
-import { createSecretStore, type SecretStore } from "@/seams/secrets";
+import { createDurableSecretStore, createSecretStore, type SecretStore } from "@/seams/secrets";
 import type { Store } from "@/seams/store";
 import { createPostgresStore } from "@/db/postgres-store";
 import { seed } from "@/server/seed";
@@ -39,7 +39,21 @@ async function openStore(): Promise<Store> {
 
 export function getSecrets(): SecretStore {
   const box = slot();
-  box.secrets ??= createSecretStore();
+  if (box.secrets) return box.secrets;
+  const inner = createSecretStore();
+  if (inner.id === "vault") {
+    box.secrets = inner;
+    return inner;
+  }
+  box.secrets = createDurableSecretStore(
+    inner,
+    {
+      read: async (key) => (await getStore()).secretBlobs.get(key),
+      write: async (key, ciphertext) => (await getStore()).secretBlobs.set(key, ciphertext),
+      remove: async (key) => (await getStore()).secretBlobs.delete(key),
+    },
+    authSecret(),
+  );
   return box.secrets;
 }
 

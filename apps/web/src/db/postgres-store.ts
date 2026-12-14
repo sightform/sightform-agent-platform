@@ -10,7 +10,7 @@ import { hashPassword, verifyPassword } from "@/domain/password";
 import { DEFAULT_APPROVAL } from "@/domain/types";
 import type { Agent, AgentVersion, Approval, Connector, Org, Role, Run, RunStatus, RunTrigger, SettingsChange, Step, StepDraft, User } from "@/domain/types";
 import type { NewAgent, NewRun, RunPatch, Store } from "@/seams/store";
-import { SCHEMA_SQL, agentVersionsTable, agentsTable, approvalsTable, connectorsTable, orgTable, runsTable, settingsChangesTable, stepsTable, usersTable, webhookReceiptsTable } from "./schema";
+import { SCHEMA_SQL, agentVersionsTable, agentsTable, approvalsTable, connectorsTable, orgTable, runsTable, secretBlobsTable, settingsChangesTable, stepsTable, usersTable, webhookReceiptsTable } from "./schema";
 import { snapshotAgent } from "./version-snapshot";
 
 type DB = NodePgDatabase<typeof import("./schema")>;
@@ -344,6 +344,8 @@ function buildStore(db: DB): Store {
           name: connector.name,
           url: connector.url,
           authSecretKey: connector.authSecret?.key ?? null,
+          authType: connector.authType ?? "none",
+          oauth: connector.oauth ?? null,
           tools: connector.tools,
           status: connector.status,
           statusMessage: connector.statusMessage ?? null,
@@ -410,6 +412,20 @@ function buildStore(db: DB): Store {
       async forAgent(agentId) {
         const rows = await db.select().from(agentVersionsTable).where(eq(agentVersionsTable.agentId, agentId)).orderBy(asc(agentVersionsTable.version));
         return rows.map(toVersion);
+      },
+    },
+    secretBlobs: {
+      async get(key) {
+        const [row] = await db.select().from(secretBlobsTable).where(eq(secretBlobsTable.key, key)).limit(1);
+        return row?.ciphertext ?? null;
+      },
+      async set(key, ciphertext) {
+        const [existing] = await db.select({ key: secretBlobsTable.key }).from(secretBlobsTable).where(eq(secretBlobsTable.key, key)).limit(1);
+        if (existing) await db.update(secretBlobsTable).set({ ciphertext, updatedAt: new Date() }).where(eq(secretBlobsTable.key, key));
+        else await db.insert(secretBlobsTable).values({ key, ciphertext, updatedAt: new Date() });
+      },
+      async delete(key) {
+        await db.delete(secretBlobsTable).where(eq(secretBlobsTable.key, key));
       },
     },
     webhooks: {
@@ -543,8 +559,10 @@ function toConnector(row: typeof connectorsTable.$inferSelect): Connector {
     name: row.name,
     url: row.url,
     authSecret: row.authSecretKey ? { key: row.authSecretKey } : undefined,
+    authType: row.authType === "oauth" || row.authType === "bearer" || row.authType === "none" ? row.authType : "none",
+    oauth: row.oauth ?? undefined,
     tools: row.tools,
-    status: row.status === "ok" ? "ok" : "error",
+    status: row.status === "ok" || row.status === "needs_signin" ? row.status : "error",
     statusMessage: row.statusMessage ?? (row.status === "ok" ? undefined : row.status),
     lastSyncAt: row.lastSyncAt ?? undefined,
   };

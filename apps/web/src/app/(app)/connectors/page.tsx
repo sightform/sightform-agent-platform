@@ -4,7 +4,7 @@ import { canWrite } from "@/domain/types";
 import { hintLabel } from "@/gateway/policy";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { addConnectorAction, setToolAllowedAction, setToolEffectAction, syncConnectorAction } from "@/server/actions";
+import { addConnectorAction, disconnectConnectorAction, setToolAllowedAction, setToolEffectAction, syncConnectorAction } from "@/server/actions";
 import { getStore } from "@/server/container";
 import { createEnvSecretStore } from "@/seams/secrets";
 import { currentSession } from "@/server/session";
@@ -28,7 +28,7 @@ export default async function ConnectorsPage({ searchParams }: { searchParams: P
 
   return (
     <div>
-      <PageHeader title="Connectors" subtitle="Streamable HTTP MCP servers. Secrets are env var names." />
+      <PageHeader title="Connectors" subtitle="Streamable HTTP MCP servers. Tokens stay in the secret store." />
       {error ? <p className="sf-plate mt-4 px-4 py-3 text-[13px]">{error}</p> : null}
 
       {writable ? (
@@ -43,8 +43,24 @@ export default async function ConnectorsPage({ searchParams }: { searchParams: P
             <Input id="url" name="url" type="url" required placeholder="https://mcp.example.com/mcp" />
           </div>
           <div className="grid gap-1.5">
+            <Label htmlFor="authType">Auth</Label>
+            <select id="authType" name="authType" className="sf-field" defaultValue="bearer">
+              <option value="none">None</option>
+              <option value="bearer">Bearer from env var</option>
+              <option value="oauth">OAuth</option>
+            </select>
+          </div>
+          <div className="grid gap-1.5">
             <Label htmlFor="secretName">Auth env var</Label>
             <Input id="secretName" name="secretName" placeholder="MCP_TOKEN" autoComplete="off" />
+          </div>
+          <div className="grid gap-1.5">
+            <Label htmlFor="oauthClientId">OAuth client id</Label>
+            <Input id="oauthClientId" name="oauthClientId" autoComplete="off" placeholder="Leave empty to register dynamically" />
+          </div>
+          <div className="grid gap-1.5">
+            <Label htmlFor="oauthClientSecret">OAuth client secret</Label>
+            <Input id="oauthClientSecret" name="oauthClientSecret" type="password" autoComplete="off" placeholder="Only if the server gave you one" />
           </div>
           <Button type="submit" variant="black">
             Add connector
@@ -57,7 +73,7 @@ export default async function ConnectorsPage({ searchParams }: { searchParams: P
           <li key={connector.id} className="sf-plate grid gap-3 p-5">
             <div className="flex flex-wrap items-baseline justify-between gap-2">
               <h2 className="text-[16px] text-lg-ink">{connector.name}</h2>
-              <p className="text-[12px] text-lg-muted">{connector.status === "ok" ? "ok" : "error"}</p>
+              <p className="text-[12px] text-lg-muted">{statusLabel(connector.status)}</p>
             </div>
             <p className="break-all text-[13px] text-lg-body">{connector.url}</p>
             <p className="text-[12px] text-lg-muted">
@@ -66,12 +82,32 @@ export default async function ConnectorsPage({ searchParams }: { searchParams: P
             </p>
             {connector.statusMessage ? <p className="text-[13px] text-lg-ink">{connector.statusMessage}</p> : null}
             {writable && connector.url !== "mock://local" ? (
-              <form action={syncConnectorAction}>
-                <input type="hidden" name="connectorId" value={connector.id} />
-                <Button type="submit" variant="raised" size="sm">
-                  Sync now
-                </Button>
-              </form>
+              <div className="flex flex-wrap gap-2">
+                {connector.authType === "oauth" && connector.status !== "ok" ? (
+                  <Button asChild variant="black" size="sm">
+                    <a href={`/api/connectors/oauth/start?connectorId=${connector.id}`}>Sign in</a>
+                  </Button>
+                ) : null}
+                {connector.authType === "oauth" && connector.status === "ok" ? (
+                  <Button asChild variant="raised" size="sm">
+                    <a href={`/api/connectors/oauth/start?connectorId=${connector.id}`}>Reconnect</a>
+                  </Button>
+                ) : null}
+                {connector.authType === "oauth" ? (
+                  <form action={disconnectConnectorAction}>
+                    <input type="hidden" name="connectorId" value={connector.id} />
+                    <Button type="submit" variant="ghost" size="sm">
+                      Disconnect
+                    </Button>
+                  </form>
+                ) : null}
+                <form action={syncConnectorAction}>
+                  <input type="hidden" name="connectorId" value={connector.id} />
+                  <Button type="submit" variant="raised" size="sm">
+                    Sync now
+                  </Button>
+                </form>
+              </div>
             ) : null}
             {connector.tools.length === 0 ? (
               <p className="text-[13px] text-lg-muted">No tools yet.</p>
@@ -141,4 +177,10 @@ export default async function ConnectorsPage({ searchParams }: { searchParams: P
       </ul>
     </div>
   );
+}
+
+function statusLabel(status: "ok" | "needs_signin" | "error"): string {
+  if (status === "ok") return "Connected";
+  if (status === "needs_signin") return "Needs sign-in";
+  return "Error";
 }

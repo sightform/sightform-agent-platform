@@ -1,6 +1,7 @@
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { ConnectorTool } from "@/domain/types";
+import { isNeedsSignIn, isUnauthorized, needsSignInMessage } from "@/mcp/oauth";
 
 export const DEFAULT_MCP_CALL_TIMEOUT_MS = 30_000;
 
@@ -28,9 +29,13 @@ export interface McpSyncResult {
 }
 
 /** List tools from a streamable-http MCP server. Every external tool is untrusted content. */
-export async function syncStreamableHttp(url: string, secret: string | null): Promise<McpSyncResult> {
+export async function syncStreamableHttp(
+  url: string,
+  secret: string | null,
+  auth?: { refresh?: () => Promise<string | null>; signInName?: string },
+): Promise<McpSyncResult> {
   try {
-    const listed = await withClient(url, secret, (client) => client.listTools());
+    const listed = await withAuth(url, secret, auth, (client) => client.listTools());
     const tools = listed.tools.map((tool) => {
       const readOnlyHint = tool.annotations?.readOnlyHint === true;
       const destructiveHint = tool.annotations?.destructiveHint === true;
@@ -69,13 +74,16 @@ export async function callStreamableTool(input: {
   name: string;
   args: unknown;
   timeoutMs: number;
+  refresh?: () => Promise<string | null>;
+  signInName?: string;
 }): Promise<{ result?: unknown; error?: string }> {
+  if (input.signInName && !input.secret) return { error: needsSignInMessage(input.signInName) };
   const timer = new Promise<never>((_, reject) => {
     setTimeout(() => reject(new Error(`MCP call timed out after ${input.timeoutMs}ms`)), input.timeoutMs);
   });
   try {
     const result = await Promise.race([
-      withClient(input.url, input.secret, (client) =>
+      withAuth(input.url, input.secret, { refresh: input.refresh, signInName: input.signInName }, (client) =>
         client.callTool(
           { name: input.name, arguments: asArgs(input.args) },
           undefined,
@@ -89,6 +97,29 @@ export async function callStreamableTool(input: {
   } catch (error) {
     const message = mcpError(error);
     return { error: message.includes("timed out") ? `MCP call timed out after ${input.timeoutMs}ms` : message };
+  }
+}
+
+async function withAuth<T>(
+  url: string,
+  secret: string | null,
+  auth: { refresh?: () => Promise<string | null>; signInName?: string } | undefined,
+  run: (client: Client) => Promise<T>,
+): Promise<T> {
+  try {
+    return await withClient(url, secret, run);
+  } catch (error) {
+    const message = mcpError(error, secret);
+    if (!auth?.refresh || !isUnauthorized(message)) throw new Error(message);
+    const next = await auth.refresh();
+    if (!next) throw new Error(auth.signInName ? needsSignInMessage(auth.signInName) : message);
+    try {
+      return await withClient(url, next, run);
+    } catch (retryError) {
+      const retry = mcpError(retryError, next);
+      if (isUnauthorized(retry) && auth.signInName) throw new Error(needsSignInMessage(auth.signInName));
+      throw new Error(retry);
+    }
   }
 }
 
@@ -121,7 +152,8 @@ function plainContent(content: unknown): string {
   return text.join("\n") || JSON.stringify(content);
 }
 
-function mcpError(error: unknown): string {
-  if (error instanceof Error && error.message) return error.message;
-  return "MCP request failed";
+function mcpError(error: unknown, secret?: string | null): string {
+  const message = error instanceof Error && error.message ? error.message : "MCP request failed";
+  if (!secret || secret.length < 8 || !message.includes(secret)) return message;
+  return message.split(secret).join("[redacted]");
 }

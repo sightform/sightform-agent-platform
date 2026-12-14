@@ -1,3 +1,4 @@
+import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
 import type { SecretRef } from "@/domain/types";
 
 /**
@@ -8,6 +9,9 @@ export interface SecretStore {
   id: string;
   get: (ref: SecretRef) => Promise<string>;
   exists: (ref: SecretRef) => Promise<boolean>;
+  /** Store a value. Callers pass a ref, never a log line. */
+  set: (ref: SecretRef, value: string) => Promise<void>;
+  delete: (ref: SecretRef) => Promise<void>;
 }
 
 /** Env names for each ref. A key that is itself an env var name is read directly. Never log the value. */
@@ -38,6 +42,17 @@ export function createVaultSecretStore(env: Record<string, string | undefined>, 
   const token = env.VAULT_TOKEN || "";
   return {
     id: "vault",
+    async set(ref, value) {
+      const response = await fetchImpl(`${addr}/v1/secret/data/${ref.key}`, {
+        method: "POST",
+        headers: { "X-Vault-Token": token, "content-type": "application/json" },
+        body: JSON.stringify({ data: { value } }),
+      });
+      if (!response.ok) throw new Error(`Secret "${ref.key}" could not be stored`);
+    },
+    async delete(ref) {
+      await fetchImpl(`${addr}/v1/secret/data/${ref.key}`, { method: "DELETE", headers: { "X-Vault-Token": token } });
+    },
     async get(ref) {
       const response = await fetchImpl(`${addr}/v1/secret/data/${ref.key}`, { headers: { "X-Vault-Token": token } });
       if (!response.ok) throw new Error(`Secret "${ref.key}" is not set`);
@@ -58,9 +73,17 @@ export function createVaultSecretStore(env: Record<string, string | undefined>, 
 }
 
 export function createEnvSecretStore(env: Record<string, string | undefined> = process.env): SecretStore {
+  const overlay = new Map<string, string>();
   return {
     id: "env",
+    async set(ref, value) {
+      overlay.set(ref.key, value);
+    },
+    async delete(ref) {
+      overlay.delete(ref.key);
+    },
     async get(ref) {
+      if (overlay.has(ref.key)) return overlay.get(ref.key) ?? "";
       const names = envNames(ref.key);
       if (names.length === 0) throw new Error(`Unknown secret ref "${ref.key}"`);
       for (const name of names) {
@@ -70,7 +93,57 @@ export function createEnvSecretStore(env: Record<string, string | undefined> = p
       throw new Error(`Secret "${ref.key}" is not set`);
     },
     async exists(ref) {
+      if (overlay.has(ref.key)) return true;
       return envNames(ref.key).some((name) => Boolean(env[name]));
     },
   };
+}
+
+export interface SecretBlobStore {
+  read: (key: string) => Promise<string | null>;
+  write: (key: string, ciphertext: string) => Promise<void>;
+  remove: (key: string) => Promise<void>;
+}
+
+/** Env or vault for named refs. Runtime values such as OAuth tokens are encrypted blobs. */
+export function createDurableSecretStore(inner: SecretStore, blobs: SecretBlobStore, keyMaterial: string): SecretStore {
+  return {
+    id: inner.id,
+    async get(ref) {
+      const cipher = await blobs.read(ref.key);
+      if (cipher) return decryptSecret(cipher, keyMaterial);
+      return inner.get(ref);
+    },
+    async exists(ref) {
+      if (await blobs.read(ref.key)) return true;
+      return inner.exists(ref);
+    },
+    async set(ref, value) {
+      await blobs.write(ref.key, encryptSecret(value, keyMaterial));
+    },
+    async delete(ref) {
+      await blobs.remove(ref.key);
+      await inner.delete(ref);
+    },
+  };
+}
+
+export function encryptSecret(plain: string, keyMaterial: string): string {
+  const iv = randomBytes(12);
+  const cipher = createCipheriv("aes-256-gcm", secretKey(keyMaterial), iv);
+  const data = Buffer.concat([cipher.update(plain, "utf8"), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return `${iv.toString("base64url")}.${tag.toString("base64url")}.${data.toString("base64url")}`;
+}
+
+export function decryptSecret(payload: string, keyMaterial: string): string {
+  const [iv, tag, data] = payload.split(".");
+  if (!iv || !tag || !data) throw new Error("Secret could not be read");
+  const decipher = createDecipheriv("aes-256-gcm", secretKey(keyMaterial), Buffer.from(iv, "base64url"));
+  decipher.setAuthTag(Buffer.from(tag, "base64url"));
+  return Buffer.concat([decipher.update(Buffer.from(data, "base64url")), decipher.final()]).toString("utf8");
+}
+
+function secretKey(keyMaterial: string): Buffer {
+  return createHash("sha256").update(keyMaterial).digest();
 }

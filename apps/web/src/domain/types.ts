@@ -56,14 +56,26 @@ export interface ConnectorTool {
   effectOverride?: "read-only" | "write" | "destructive";
 }
 
+/** Public OAuth client settings. Tokens and client secrets stay in the SecretStore. */
+export interface ConnectorOAuth {
+  clientId?: string;
+  resource?: string;
+  authorizationEndpoint?: string;
+  tokenEndpoint?: string;
+  revocationEndpoint?: string;
+  scopes?: string;
+}
+
 export interface Connector {
   id: ID;
   name: string;
   url: string;
+  authType?: "none" | "bearer" | "oauth";
   /** Env var name, or a known secret ref such as connector/mock. Never a value. */
   authSecret?: SecretRef;
+  oauth?: ConnectorOAuth;
   tools: ConnectorTool[];
-  status: "ok" | "error";
+  status: "ok" | "needs_signin" | "error";
   statusMessage?: string;
   lastSyncAt?: Date;
 }

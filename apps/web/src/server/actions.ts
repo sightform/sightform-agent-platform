@@ -4,6 +4,7 @@ import { redirect } from "next/navigation";
 import { agentDailyCapMessage, dailyCapMessage, dailyCapReached } from "@/domain/cost";
 import { canApprove, canWrite, DEFAULT_MAX_STEPS, PAUSE_ALL_MESSAGE, type GrantMode, type ModelRef, type ToolGrant, type Trigger } from "@/domain/types";
 import { assertStreamableUrl, mergeSyncedTools, syncStreamableHttp } from "@/mcp/http-client";
+import { clientSecretKey, connectorAuthKind, connectorBearer, disconnectOAuth, isNeedsSignIn, needsSignInMessage } from "@/mcp/oauth";
 import { isEnvVarName } from "@/seams/secrets";
 import { cronValid } from "@/triggers/schedule";
 import { WEBHOOK_SECRET_REF } from "@/triggers/webhook";
@@ -361,21 +362,42 @@ export async function addConnectorAction(formData: FormData): Promise<void> {
   const name = String(formData.get("name") ?? "").trim();
   const url = String(formData.get("url") ?? "").trim();
   const secretName = String(formData.get("secretName") ?? "").trim();
+  const authRaw = String(formData.get("authType") ?? "bearer");
+  const authType = authRaw === "oauth" || authRaw === "none" ? authRaw : "bearer";
+  const clientId = String(formData.get("oauthClientId") ?? "").trim();
+  const clientSecret = String(formData.get("oauthClientSecret") ?? "").trim();
   const urlError = assertStreamableUrl(url);
   if (!name || name.length > 80) redirect("/connectors?error=Name%20is%20required");
   if (urlError) redirect(`/connectors?error=${encodeURIComponent(urlError)}`);
-  if (secretName && !isEnvVarName(secretName)) redirect("/connectors?error=Secret%20must%20be%20an%20env%20var%20name");
+  if (authType === "bearer" && secretName && !isEnvVarName(secretName)) redirect("/connectors?error=Secret%20must%20be%20an%20env%20var%20name");
   const store = await getStore();
+  const id = crypto.randomUUID();
+  if (authType === "oauth" && clientSecret) await getSecrets().set({ key: clientSecretKey(id) }, clientSecret);
   const connector = await store.connectors.save({
-    id: crypto.randomUUID(),
+    id,
     name,
     url,
-    authSecret: secretName ? { key: secretName } : undefined,
+    authType,
+    authSecret: authType === "bearer" && secretName ? { key: secretName } : undefined,
+    oauth: authType === "oauth" && clientId ? { clientId } : undefined,
     tools: [],
-    status: "error",
-    statusMessage: "Not synced yet",
+    status: authType === "oauth" ? "needs_signin" : "error",
+    statusMessage: authType === "oauth" ? needsSignInMessage(name) : "Not synced yet",
   });
-  await syncAndSave(connector.id);
+  if (authType !== "oauth") await syncAndSave(connector.id);
+  redirect("/connectors");
+}
+
+export async function disconnectConnectorAction(formData: FormData): Promise<void> {
+  const session = await currentSession();
+  if (!session) redirect("/login");
+  if (!canWrite(session.role)) redirect("/connectors");
+  const id = String(formData.get("connectorId") ?? "");
+  const store = await getStore();
+  const connector = await store.connectors.get(id);
+  if (!connector) redirect("/connectors");
+  await disconnectOAuth(connector, getSecrets());
+  await store.connectors.save({ ...connector, status: "needs_signin", statusMessage: needsSignInMessage(connector.name) });
   redirect("/connectors");
 }
 
@@ -423,7 +445,7 @@ export async function setToolEffectAction(formData: FormData): Promise<void> {
   redirect("/connectors");
 }
 
-async function syncAndSave(id: string): Promise<void> {
+export async function syncAndSave(id: string): Promise<void> {
   const store = await getStore();
   const connector = await store.connectors.get(id);
   if (!connector || connector.url === "mock://local") return;
@@ -432,10 +454,14 @@ async function syncAndSave(id: string): Promise<void> {
     await store.connectors.save({ ...connector, status: "error", statusMessage: urlError });
     return;
   }
+  const secrets = getSecrets();
+  const oauth = connectorAuthKind(connector) === "oauth";
   let secret: string | null = null;
-  if (connector.authSecret) {
+  if (oauth) {
+    secret = await connectorBearer(connector, secrets);
+  } else if (connector.authSecret) {
     try {
-      secret = await getSecrets().get(connector.authSecret);
+      secret = await secrets.get(connector.authSecret);
     } catch (error) {
       await store.connectors.save({
         ...connector,
@@ -445,7 +471,14 @@ async function syncAndSave(id: string): Promise<void> {
       return;
     }
   }
-  const synced = await syncStreamableHttp(connector.url, secret);
+  const synced = await syncStreamableHttp(connector.url, secret, {
+    refresh: oauth ? () => connectorBearer(connector, secrets, { forceRefresh: true }) : undefined,
+    signInName: oauth ? connector.name : undefined,
+  });
+  if (isNeedsSignIn(synced.error)) {
+    await store.connectors.save({ ...connector, status: "needs_signin", statusMessage: needsSignInMessage(connector.name), lastSyncAt: new Date() });
+    return;
+  }
   if (synced.error || !synced.tools) {
     await store.connectors.save({ ...connector, status: "error", statusMessage: synced.error ?? "Sync failed", lastSyncAt: new Date() });
     return;

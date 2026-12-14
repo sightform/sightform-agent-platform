@@ -109,4 +109,10 @@ export interface Store {
     /** True the first time this signature is seen for the agent. */
     claim: (agentId: ID, signature: string, seenAt: Date) => Promise<boolean>;
   };
+  /** Ciphertext only. The SecretStore encrypts before writing and decrypts on read. */
+  secretBlobs: {
+    get: (key: string) => Promise<string | null>;
+    set: (key: string, ciphertext: string) => Promise<void>;
+    delete: (key: string) => Promise<void>;
+  };
 }
