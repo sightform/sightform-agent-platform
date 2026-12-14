@@ -1,0 +1,10 @@
+node_modules
+.next
+.data
+.git
+playwright-report
+test-results
+*.md
+!README.md
+.env
+.env.local

@@ -1,0 +1,154 @@
+# Sightform Agent Platform
+
+Sightform Agent Platform — map one painful workflow and ship automations you own, in your stack.
+
+A single-tenant base a client runs inside their own stack. People create agents, run them by hand, and read the step timeline and cost. The UI is the same on every install. Only four adapters change.
+
+This repository is M0 through M3: the shell, local login, one trace, a manual run, an MCP gateway, and approvals. Each agent has a tool allowlist. A tool that sends, spends, or deletes waits for a person. The connector in this version is an in-process mock (`mock://local`).
+
+## Run it locally
+
+Node 22 or newer and pnpm 10.
+
+```bash
+pnpm install
+cp .env.example .env
+pnpm dev
+```
+
+Open http://localhost:3000 and sign in as `owner@sightform.local` / `owner-dev-password`. The default model is a mock, so no API key is required. Data is stored in `apps/web/.data/sightform` (PGlite, Postgres-compatible) until you point `DATABASE_URL` at Postgres.
+
+With Docker (Postgres, Redis, Inngest, and the web app):
+
+```bash
+docker compose up --build
+```
+
+Same login. The web app listens on port 3000. Inngest's UI is on port 8288. Compose sets `RUN_ENGINE=inngest`, so a manual run is executed by the Inngest function in `apps/web/src/inngest/functions.ts`, which calls the same `executeAgentRun` the inline engine calls.
+
+Inngest runs in self-hosted production mode: image `inngest/inngest:v1.56.0`, command `inngest start`. That tag is the Docker Hub `latest` as of this pin, so Compose no longer floats. The signing key and event key come from `INNGEST_SIGNING_KEY` and `INNGEST_EVENT_KEY`. If those are unset, Compose uses the generated local defaults in `.env.example` (64 `b` characters and 64 `a` characters). Replace them before a real deploy.
+
+The dashboard at port 8288 still shows a "DEVELOPMENT SERVER" banner while the container is running `inngest start`. That label is the self-hosted UI in this image. It is not the dev server. The dev server is the optional profile on port 8298.
+
+Upgrading with `docker compose up -d --build` recreates the web container and leaves Inngest running. On boot the web process PUTs its own `/api/inngest` route. `INNGEST_SERVE_HOST` is the origin the SDK registers with Inngest. Compose sets it to `http://web:3000`, so the engine stores `http://web:3000/api/inngest`. Without that host the registered URL is `http://localhost:3000/api/inngest`, which inside the Inngest container is Inngest itself, and every run fails with connection refused. `INNGEST_SERVE_ORIGIN` does not change the registered URL.
+
+If the URL Inngest stored is not the serve host, the web process logs an error and keeps retrying. Check it with:
+
+```bash
+curl -s http://localhost:3000/api/health/inngest
+```
+
+`registeredUrls` must include `http://web:3000/api/inngest` when `RUN_ENGINE=inngest`. A 503 means the engine is still holding a URL it cannot reach.
+
+A dev server is optional and publishes host ports 8298 and 8299, so it does not take 8288 from the production Inngest service. The web app keeps talking to production at `http://inngest:8288`. The dev UI is http://localhost:8298.
+
+```bash
+docker compose --profile dev up --no-deps inngest-dev
+```
+
+Optional trace collector:
+
+```bash
+docker compose --profile otel up --build
+```
+
+Then set `OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4318` on the web service.
+
+Verified with Docker Compose on macOS arm64. It came up clean, and runs completed through Inngest on Postgres. This checkout's build machine does not have Docker, so the checks below use PGlite and `RUN_ENGINE=inline` unless you point Playwright at a running stack.
+
+## Checks
+
+From the repo root:
+
+```bash
+pnpm test
+pnpm typecheck
+pnpm build
+pnpm --filter web exec playwright test
+node packages/ui/scripts/audit.mjs http://127.0.0.1:3100/login
+```
+
+Playwright starts the built app on port 3100 with PGlite and the inline engine unless `E2E_BASE_URL` is set. Set that, and the same specs talk to a stack you already started. Screenshots go to `E2E_ARTIFACTS_DIR` (default `/opt/cursor/artifacts`).
+
+```bash
+E2E_BASE_URL=http://127.0.0.1:3000 E2E_ARTIFACTS_DIR=/tmp/sf-e2e pnpm --filter web exec playwright test
+```
+
+The audit script is the one shipped with the UI kit. It needs the app running and Playwright's Chromium.
+
+## Environment
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `PORT` | `3000` | Web port. Bind is `0.0.0.0`. |
+| `APP_URL` | `http://localhost:3000` | Public origin, for your own notes. Redirects use the request host. |
+| `DATABASE_URL` | `pglite:.data/sightform` | Store. `postgres://…` or `postgresql://…` uses Postgres. `pglite:<dir>` uses embedded Postgres. |
+| `AUTH_SECRET` | dev fallback outside production | Signs the session cookie. Required in production, 16+ characters. |
+| `COOKIE_SECURE` | off | Set to `1` behind HTTPS so the cookie is `Secure`. |
+| `SEED_OWNER_EMAIL` | `owner@sightform.local` | Owner created on first boot if missing. |
+| `SEED_OWNER_PASSWORD` | `owner-dev-password` | That owner's password. Change it. |
+| `SEED_ORG_NAME` | `Sightform` | The single org row. |
+| `SEED_DAILY_CAP_USD` | `25` | Enforced. A new run is refused once today's spend reaches it. |
+| `SEED_DEFAULT_RUN_CAP_USD` | `1` | Default per-run cap for a new agent. Enforced. |
+| `SEED_TRACE_RETENTION_DAYS` | `14` | Stored setting. A sweeper is later. |
+| `SECRET_STORE` | `env` | `env` or `vault`. See the seams section. |
+| `MODEL_API_KEY` | empty | Value behind secret ref `model/api-key`. Mock does not read it. |
+| `MOCK_CONNECTOR_SECRET` | empty | Value behind secret ref `connector/mock`. The mock tools never write it into a step. |
+| `MODEL_PROVIDER` | `mock` | `mock`, `openai-compat`, or `gemini`. |
+| `MODEL_NAME` | `mock-small` | Model id for mock and OpenAI-compatible. Gemini lists its own ids. |
+| `MODEL_BASE_URL` | `https://api.openai.com/v1` | OpenAI-compatible base URL. |
+| `RUN_ENGINE` | `inline` | `inline` or `inngest`. |
+| `INNGEST_EVENT_KEY` | dev hex | Event key. Even-length hex. Replace before a real deploy. |
+| `INNGEST_SIGNING_KEY` | dev hex | Signing key. Even-length hex. Replace before a real deploy. |
+| `INNGEST_DEV` | `0` | `0` when talking to the self-hosted server. |
+| `INNGEST_BASE_URL` | `http://localhost:8288` | Self-hosted Inngest. Compose uses `http://inngest:8288`. |
+| `INNGEST_SERVE_HOST` | unset | Origin Inngest uses to call this app. Compose sets `http://web:3000`. |
+| `OTEL_SERVICE_NAME` | `sightform-web` | Resource attribute on spans. |
+| `OTEL_LOG_SPANS` | `0` | `1` prints spans to the web process log. Compose sets `1`. |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | empty | OTLP HTTP base, for example `http://localhost:4318`. |
+| `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` | empty | Full traces URL if you set that instead of the base. |
+| `OTEL_SDK_DISABLED` | `0` | `1` skips registering a tracer (trace ids collapse to zeros). |
+| `MOCK_MODEL_DELAY_MS` | `0` | Pause inside the mock model so the timeline can update on screen. |
+| `E2E_BASE_URL` | unset | When set, Playwright uses this origin and does not start its own server. |
+| `E2E_ARTIFACTS_DIR` | `/opt/cursor/artifacts` | Where Playwright writes screenshots and the recording. |
+
+## The four seams
+
+Code lives in `apps/web/src/seams`. The agent runtime (`src/runtime/execute.ts`) does not import a vendor SDK.
+
+1. **ModelProvider** (`model.ts`). `mock` returns a fixed answer and token counts. `openai-compat` uses the AI SDK OpenAI-compatible client (`MODEL_BASE_URL` + `model/api-key`). `gemini` uses the AI SDK Google client and the same secret ref. `price()` is a hand-set table, not a live feed.
+2. **AuthProvider** (`auth.ts`). Local email and password. The cookie holds a user id. The role is read from the Store on every request. Mounted at `/api/auth/*`.
+3. **Store** (`store.ts`, adapter in `src/db/postgres-store.ts`). Repository interface. Drizzle and row types stay inside the adapter. v0 is Postgres only: a bundled container or any Postgres URL. PGlite is the no-Docker path and speaks the same schema.
+4. **SecretStore** (`secrets.ts`). `env` maps `model/api-key` to `MODEL_API_KEY`, `connector/mock` to `MOCK_CONNECTOR_SECRET`, and `webhook/signing` to `WEBHOOK_SIGNING_SECRET`. `vault` reads HashiCorp KV v2 at `VAULT_ADDR` (`secret/data/<ref>`, field `value`) with `VAULT_TOKEN`. Callers pass a `{ key }` ref. The UI shows set or not set, never the value. The gateway reads the connector secret at call time and strips the value if it would otherwise land in a step.
+
+The same image swaps seams with environment variables. No code change:
+
+```bash
+MODEL_PROVIDER=azure
+AZURE_OPENAI_BASE_URL=https://example.openai.azure.com/openai/v1
+AUTH_PROVIDER=oidc
+OIDC_ISSUER=https://login.example.com
+OIDC_CLIENT_ID=sightform
+OIDC_CLIENT_SECRET=replace-me
+SECRET_STORE=vault
+VAULT_ADDR=http://vault:8200
+VAULT_TOKEN=replace-me
+```
+
+`AUTH_PROVIDER` is `local` or `oidc`. `MODEL_PROVIDER` is `mock`, `openai-compat`, `azure`, or `gemini`. `SECRET_STORE` is `env` or `vault`. OIDC matches the email to a user already in the Store and keeps that role. A new email is stored as viewer.
+
+`SEED_JOB_HUNT=1` adds three agents on boot if they are missing: Job scout (daily 07:00 UTC), Resume tailor, and Outreach drafter. They use the mock connector. Compose sets this. Set it to anything else to skip them.
+
+Runs go through **RunEngine** (`engine.ts`). `inngest` sends `agent/run.requested`. The function is served at `/api/inngest`. When a tool needs approval, that function calls `step.waitForEvent` on `approval/decided`. A timeout or a rejection denies the run. Approving sends the event and the same function resumes. It does not enqueue a second run. `inline` (tests, and Playwright unless you point it at Compose) waits on the approval row in-process for the same timeout, then continues or denies. `APPROVAL_TIMEOUT_MS` overrides the 24-hour policy. Compose leaves it unset, so a real stack waits 24 hours. The Playwright server sets `20000` so the timeout spec can finish. Set that same value on the Compose web service only when you point `E2E_BASE_URL` at it and want the timeout spec to complete.
+
+## UI
+
+The glass kit is the `packages/ui` package (tokens, theme, components, feel). Variant B: mono layout, cool blue-gray studio, powder-blue accent, tactile press. Buttons do not follow the pointer. Glass is the rail, window, and toolbars. Tables, forms, and the timeline sit on white plates.
+
+## What is deliberately not here
+
+OIDC and cloud secret managers are later. Schedules use a five-field cron and fire from an Inngest cron each minute (`schedule-tick`). Webhooks are `POST /api/hooks/<agentId>`, signed with HMAC SHA-256 of `timestamp.body` using secret ref `webhook/signing`. A stale timestamp or a repeated signature is denied. The approvals inbox is at `/approvals` (owner and approver decide). Settings has a pause-all switch: new runs do not start, and waiting approvals are denied. A new run is also refused once today's spend reaches the daily cap. The agent row stores a manual trigger only.
+
+## Guessed defaults
+
+Seed owner `owner@sightform.local` / `owner-dev-password`. Org daily cap $25, default run cap $1, trace retention 14 days, max 8 steps. Ports 3000 (web), 5432 (Postgres), 6379 (Redis), 8288 and 8289 (Inngest), 4318 (OTLP). Mock model id `mock-small`. OpenAI-compatible default id `gpt-4o-mini`. Gemini ids `gemini-2.5-flash` and `gemini-2.5-pro`. Prices in `src/seams/model.ts` are hand-set planning numbers. Mock prices are synthetic so a demo run shows a cost. Inngest image `inngest/inngest:v1.56.0`. Signing key default is 64 `b` characters. Event key default is 64 `a` characters. `MOCK_CONNECTOR_SECRET` default `mock-secret-not-real`. Approval wait defaults to 24 hours. Compose does not set `APPROVAL_TIMEOUT_MS`. The embedded Playwright server uses 20000 milliseconds. Dev Inngest is on host ports 8298 and 8299. `WEBHOOK_SIGNING_SECRET` default `webhook-secret-not-real`. None of these are production secrets.

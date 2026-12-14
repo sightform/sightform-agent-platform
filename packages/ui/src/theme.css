@@ -1,0 +1,74 @@
+/*
+ * soft-liquid-glass-ui v2 — Tailwind v4 theme mapping.
+ *   @import "tailwindcss";
+ *   @import "./tokens.css";
+ *   @import "./theme.css";
+ * `@theme inline` keeps utilities pointing at live CSS variables, so data-variant switches everything.
+ */
+
+@theme inline {
+  --color-lg-ink: var(--lg-ink);
+  --color-lg-body: var(--lg-ink-body);
+  --color-lg-muted: var(--lg-ink-muted);
+  --color-lg-faint: var(--lg-ink-faint);
+  --color-lg-accent: var(--lg-accent);
+  --color-lg-accent-ink: var(--lg-accent-ink);
+  --color-lg-positive: var(--lg-positive);
+  --color-lg-positive-ink: var(--lg-positive-ink);
+  --color-lg-primary: var(--lg-primary);
+  --color-lg-primary-ink: var(--lg-primary-ink);
+  --color-lg-rail: var(--lg-rail);
+  --color-lg-dot: var(--lg-dot);
+  --color-lg-hairline: var(--lg-hairline);
+  --color-lg-tile: var(--lg-tile);
+  --color-lg-hover: var(--lg-hover);
+  --color-lg-queue: var(--lg-queue-card);
+  --color-lg-mark: var(--lg-mark);
+  --color-lg-mark-ink: var(--lg-mark-ink);
+  --color-lg-chip-dark: var(--lg-chip-dark);
+  --color-lg-chip-dark-ink: var(--lg-chip-dark-ink);
+
+  --radius-window: var(--lg-radius-window);
+  --radius-pane: var(--lg-radius-pane);
+  --radius-card: var(--lg-radius-card);
+  --radius-row: var(--lg-radius-row);
+  --radius-rail: var(--lg-radius-rail);
+  --radius-pill: var(--lg-radius-pill);
+
+  --font-sans: var(--lg-font-sans);
+  --font-num: var(--lg-font-num);
+  --ease-lg: var(--lg-ease);
+
+  /* shadcn/ui bridge (optional) */
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-border: var(--border);
+  --color-ring: var(--ring);
+}
+
+:root {
+  --background: var(--lg-studio);
+  --foreground: var(--lg-ink-body);
+  --card: var(--lg-card-fill);
+  --card-foreground: var(--lg-ink-body);
+  --popover: var(--lg-card-fill);
+  --popover-foreground: var(--lg-ink-body);
+  --primary: var(--lg-primary);
+  --primary-foreground: var(--lg-primary-ink);
+  --muted: var(--lg-main-fill);
+  --muted-foreground: var(--lg-ink-muted);
+  --accent: var(--lg-accent);
+  --accent-foreground: var(--lg-accent-ink);
+  --border: var(--lg-card-edge);
+  --ring: var(--lg-ink);
+}

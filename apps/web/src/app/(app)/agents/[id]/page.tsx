@@ -1,0 +1,177 @@
+import Link from "next/link";
+import { notFound } from "next/navigation";
+import { Button, PageHeader } from "@sightform/ui";
+import { formatUsd, formatWhen } from "@/domain/cost";
+import { canWrite, type Trigger } from "@/domain/types";
+import { createEnvSecretStore } from "@/seams/secrets";
+import { WEBHOOK_SECRET_REF } from "@/triggers/webhook";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Textarea } from "@/components/ui/textarea";
+import { deleteAgentAction, runAgentAction, setAgentStatusAction, updateAgentAction } from "@/server/actions";
+import { getModels, getStore } from "@/server/container";
+import { currentSession } from "@/server/session";
+
+export const dynamic = "force-dynamic";
+
+export default async function AgentPage({
+  params,
+  searchParams,
+}: {
+  params: Promise<{ id: string }>;
+  searchParams: Promise<{ error?: string; saved?: string }>;
+}) {
+  const { id } = await params;
+  const { error, saved } = await searchParams;
+  const session = await currentSession();
+  const store = await getStore();
+  const agent = await store.agents.get(id);
+  if (!agent) notFound();
+  const [models, runs] = await Promise.all([getModels().listModels(), store.runs.list(agent.id)]);
+  const writable = session ? canWrite(session.role) : false;
+  const webhook = agent.triggers.find((trigger): trigger is Extract<Trigger, { kind: "webhook" }> => trigger.kind === "webhook");
+  const schedule = agent.triggers.find((trigger): trigger is Extract<Trigger, { kind: "schedule" }> => trigger.kind === "schedule");
+  const secretSet = webhook ? await createEnvSecretStore().exists({ key: WEBHOOK_SECRET_REF }) : false;
+  const triggerLabel = schedule ? `schedule ${schedule.cron}` : webhook ? "webhook" : "manual";
+  const modelValue = `${agent.model.provider}/${agent.model.model}`;
+  const options = models.some((model) => `${model.provider}/${model.model}` === modelValue)
+    ? models
+    : [agent.model, ...models];
+
+  return (
+    <div>
+      <PageHeader
+        eyebrow="Agents"
+        title={agent.name}
+        subtitle={`${agent.status} · ${triggerLabel} · cap ${formatUsd(agent.limits.maxUsdPerRun)}`}
+      />
+      {error ? <p className="sf-plate mt-4 px-4 py-3 text-[13px]">{error}</p> : null}
+      {saved ? <p className="sf-plate mt-4 px-4 py-3 text-[13px]">Saved.</p> : null}
+
+      <form action={updateAgentAction} className="sf-plate mt-6 grid max-w-xl gap-4 p-5">
+        <input type="hidden" name="agentId" value={agent.id} />
+        <div className="grid gap-1.5">
+          <Label htmlFor="name">Name</Label>
+          <Input id="name" name="name" required maxLength={80} defaultValue={agent.name} disabled={!writable} />
+        </div>
+        <div className="grid gap-1.5">
+          <Label htmlFor="instructions">Instructions</Label>
+          <Textarea id="instructions" name="instructions" required defaultValue={agent.instructions} disabled={!writable} />
+        </div>
+        <div className="grid gap-1.5">
+          <Label htmlFor="model">Model</Label>
+          <select id="model" name="model" className="sf-field" defaultValue={modelValue} disabled={!writable}>
+            {options.map((model) => {
+              const value = `${model.provider}/${model.model}`;
+              return (
+                <option key={value} value={value}>
+                  {value}
+                </option>
+              );
+            })}
+          </select>
+        </div>
+        <div className="grid gap-1.5">
+          <Label htmlFor="runCapUsd">Run cap (USD)</Label>
+          <Input
+            id="runCapUsd"
+            name="runCapUsd"
+            type="number"
+            min="0.0001"
+            step="any"
+            defaultValue={agent.limits.maxUsdPerRun}
+            required
+            disabled={!writable}
+          />
+        </div>
+        {writable ? (
+          <Button type="submit" variant="raised">
+            Save
+          </Button>
+        ) : (
+          <p className="text-[13px] text-lg-muted">Viewers cannot edit agents.</p>
+        )}
+      </form>
+
+      {writable ? (
+        <section className="sf-plate mt-4 grid max-w-xl gap-3 p-5">
+          <h2 className="text-[16px] text-lg-ink">{agent.status === "paused" ? "Paused" : "Active"}</h2>
+          <p className="text-[13px] text-lg-muted">A paused agent does not start from its schedule or webhook.</p>
+          <form action={setAgentStatusAction}>
+            <input type="hidden" name="agentId" value={agent.id} />
+            <input type="hidden" name="status" value={agent.status === "paused" ? "active" : "paused"} />
+            <Button type="submit" variant="raised">
+              {agent.status === "paused" ? "Enable" : "Pause"}
+            </Button>
+          </form>
+        </section>
+      ) : null}
+
+      {writable ? (
+        <form action={runAgentAction} className="sf-plate mt-4 grid max-w-xl gap-4 p-5">
+          <input type="hidden" name="agentId" value={agent.id} />
+          <div className="grid gap-1.5">
+            <Label htmlFor="input">Input</Label>
+            <Textarea id="input" name="input" defaultValue="Run this task." />
+          </div>
+          <Button type="submit" variant="black">
+            Run
+          </Button>
+        </form>
+      ) : null}
+
+      {writable ? (
+        <form action={deleteAgentAction} className="sf-plate mt-4 grid max-w-xl gap-3 p-5">
+          <h2 className="text-[16px] text-lg-ink">Delete</h2>
+          <p className="text-[13px] text-lg-muted">Type {agent.name} to confirm. Runs already stored stay in the history.</p>
+          <Label htmlFor="confirmName">Agent name</Label>
+          <Input id="confirmName" name="confirmName" autoComplete="off" />
+          <input type="hidden" name="agentId" value={agent.id} />
+          <Button type="submit" variant="ghost">
+            Delete
+          </Button>
+        </form>
+      ) : null}
+
+      {schedule ? (
+        <section className="sf-plate mt-4 max-w-xl p-5">
+          <h2 className="text-[16px] text-lg-ink">Schedule</h2>
+          <p className="mt-2 break-all text-[14px] text-lg-body">
+            {schedule.cron} · {schedule.tz}
+          </p>
+          <p className="mt-1 text-[13px] text-lg-muted">{schedule.input || "Scheduled run."}</p>
+        </section>
+      ) : null}
+      {webhook ? (
+        <section className="sf-plate mt-4 max-w-xl p-5">
+          <h2 className="text-[16px] text-lg-ink">Webhook</h2>
+          <p className="mt-2 break-all font-num text-[13px] text-lg-body">POST /api/hooks/{agent.id}</p>
+          <p className="mt-2 text-[13px] text-lg-muted">
+            {WEBHOOK_SECRET_REF}: {secretSet ? "set" : "not set"}. Replay window {webhook.replayWindowSec}s.
+          </p>
+          <p className="mt-1 text-[13px] text-lg-muted">
+            Send x-sightform-timestamp and x-sightform-signature, the hex HMAC of timestamp.body. The value never appears here.
+          </p>
+        </section>
+      ) : null}
+
+      <h2 className="mt-8 text-[18px] text-lg-ink">Recent runs</h2>
+      {runs.length === 0 ? (
+        <p className="sf-plate mt-3 p-4 text-[14px] text-lg-muted">No runs yet.</p>
+      ) : (
+        <ul className="mt-3 grid gap-2">
+          {runs.slice(0, 8).map((run) => (
+            <li key={run.id}>
+              <Link href={`/runs/${run.id}`} className="sf-plate flex items-center justify-between gap-3 px-4 py-3 text-[14px]">
+                <span>{run.status.replaceAll("_", " ")}</span>
+                <span className="font-num text-[12px] text-lg-muted">
+                  {formatWhen(run.startedAt)} · {formatUsd(run.costUsd)}
+                </span>
+              </Link>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}

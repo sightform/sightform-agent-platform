@@ -1,0 +1,58 @@
+import { settleApprovalWait, type ApprovalCheckpoint } from "@/runtime/approval-wait";
+import { inngest } from "./client";
+
+export const runAgent = inngest.createFunction(
+  { id: "agent-run", retries: 2 },
+  { event: "agent/run.requested" },
+  async ({ event, step }) => {
+    const runId = String(event.data.runId ?? "");
+    return settleApprovalWait({
+      checkpoint: await step.run("execute-0", () => runOnce(runId)),
+      waitForEvent: async (approvalId, timeoutMs) => {
+        const received = await step.waitForEvent(`approval-${approvalId}`, {
+          event: "approval/decided",
+          timeout: Math.max(1, timeoutMs),
+          if: `async.data.approvalId == '${approvalId}'`,
+        });
+        return received?.data ?? null;
+      },
+      onDeny: (approvalId, reason) => step.run(`deny-${approvalId}`, () => denyFromEvent(runId, approvalId, reason)),
+      onResume: (approvalId) => step.run(`resume-${approvalId}`, () => runOnce(runId)),
+    });
+  },
+);
+
+async function runOnce(runId: string): Promise<ApprovalCheckpoint> {
+  const { executeAgentRun } = await import("@/runtime/execute");
+  const { getStore } = await import("@/server/container");
+  const run = await executeAgentRun(runId, { wait: "return" });
+  const pending = (await (await getStore()).approvals.forRun(runId)).find((item) => item.status === "pending");
+  return {
+    status: run?.status ?? "missing",
+    approvalId: pending?.id ?? null,
+    timeoutMs: pending ? Math.max(1, pending.expiresAt.getTime() - Date.now()) : 1,
+  };
+}
+
+async function denyFromEvent(runId: string, approvalId: string, reason: "expired" | "rejected"): Promise<ApprovalCheckpoint> {
+  const { denyApprovalWait } = await import("@/runtime/execute");
+  const { getStore } = await import("@/server/container");
+  const store = await getStore();
+  const paused = (await store.org.get())?.paused === true;
+  const run = await denyApprovalWait(store, runId, approvalId, reason, paused);
+  return { status: run.status, approvalId: null, timeoutMs: 0 };
+}
+
+export const scheduleTick = inngest.createFunction(
+  { id: "schedule-tick" },
+  { cron: "* * * * *" },
+  async ({ step }) =>
+    step.run("tick", async () => {
+      const { tickSchedules } = await import("@/triggers/schedule");
+      const { getEngine, getStore } = await import("@/server/container");
+      const created = await tickSchedules(await getStore(), getEngine());
+      return { created: created.length };
+    }),
+);
+
+export const functions = [runAgent, scheduleTick];

@@ -1,0 +1,487 @@
+import { randomUUID } from "node:crypto";
+import { mkdirSync } from "node:fs";
+import path from "node:path";
+import { PGlite } from "@electric-sql/pglite";
+import { and, asc, desc, eq, gte } from "drizzle-orm";
+import { drizzle as drizzlePg, type NodePgDatabase } from "drizzle-orm/node-postgres";
+import { drizzle as drizzlePglite } from "drizzle-orm/pglite";
+import { Pool } from "pg";
+import { hashPassword, verifyPassword } from "@/domain/password";
+import { DEFAULT_APPROVAL } from "@/domain/types";
+import type { Agent, Approval, Connector, Org, Role, Run, RunStatus, RunTrigger, Step, StepDraft, User } from "@/domain/types";
+import type { NewAgent, NewRun, RunPatch, Store } from "@/seams/store";
+import { SCHEMA_SQL, agentsTable, approvalsTable, connectorsTable, orgTable, runsTable, stepsTable, usersTable, webhookReceiptsTable } from "./schema";
+
+type DB = NodePgDatabase<typeof import("./schema")>;
+
+export interface OpenStore {
+  store: Store;
+  close: () => Promise<void>;
+}
+
+export function isPostgresUrl(url: string): boolean {
+  return url.startsWith("postgres://") || url.startsWith("postgresql://");
+}
+
+export async function createPostgresStore(databaseUrl: string): Promise<OpenStore> {
+  let pool: Pool | null = null;
+  let lite: PGlite | null = null;
+  let db: DB;
+
+  if (isPostgresUrl(databaseUrl)) {
+    pool = new Pool({ connectionString: databaseUrl });
+    db = drizzlePg(pool);
+    for (const statement of SCHEMA_SQL) await pool.query(statement);
+  } else {
+    const dataPath = path.resolve(/*turbopackIgnore: true*/ databaseUrl.replace(/^pglite:/, "") || ".data/sightform");
+    mkdirSync(dataPath, { recursive: true });
+    lite = new PGlite(dataPath);
+    for (const statement of SCHEMA_SQL) await lite.exec(statement);
+    db = drizzlePglite(lite) as unknown as DB;
+  }
+
+  const store = buildStore(db);
+  return {
+    store,
+    async close() {
+      await pool?.end();
+      await lite?.close();
+    },
+  };
+}
+
+function buildStore(db: DB): Store {
+  return {
+    id: "postgres",
+    org: {
+      async get() {
+        const [row] = await db.select().from(orgTable).limit(1);
+        return row
+          ? { name: row.name, dailyCapUsd: row.dailyCapUsd, defaultRunCapUsd: row.defaultRunCapUsd, traceRetentionDays: row.traceRetentionDays, paused: row.paused }
+          : null;
+      },
+      async save(org) {
+        const [existing] = await db.select().from(orgTable).limit(1);
+        if (existing) {
+          await db.update(orgTable).set(org).where(eq(orgTable.id, existing.id));
+        } else {
+          await db.insert(orgTable).values({ id: "default", ...org });
+        }
+        return org;
+      },
+    },
+    users: {
+      async get(id) {
+        const [row] = await db.select().from(usersTable).where(eq(usersTable.id, id)).limit(1);
+        return row ? toUser(row) : null;
+      },
+      async list() {
+        const rows = await db.select().from(usersTable);
+        return rows.map(toUser);
+      },
+      async findByEmail(email) {
+        const [row] = await db.select().from(usersTable).where(eq(usersTable.email, normalizeEmail(email))).limit(1);
+        return row ? toUser(row) : null;
+      },
+      async create(input) {
+        const email = normalizeEmail(input.email);
+        const [existing] = await db.select().from(usersTable).where(eq(usersTable.email, email)).limit(1);
+        if (existing) throw new Error("Email already exists");
+        const row = {
+          id: randomUUID(),
+          email,
+          role: input.role,
+          passwordHash: hashPassword(input.password),
+          createdAt: new Date(),
+        };
+        await db.insert(usersTable).values(row);
+        return toUser(row);
+      },
+      async verifyPassword(email, password) {
+        const [row] = await db.select().from(usersTable).where(eq(usersTable.email, normalizeEmail(email))).limit(1);
+        if (!row || !verifyPassword(password, row.passwordHash)) return null;
+        return toUser(row);
+      },
+    },
+    agents: {
+      async list() {
+        const rows = await db.select().from(agentsTable).orderBy(desc(agentsTable.updatedAt));
+        return rows.map(toAgent);
+      },
+      async get(id) {
+        const [row] = await db.select().from(agentsTable).where(eq(agentsTable.id, id)).limit(1);
+        return row ? toAgent(row) : null;
+      },
+      async create(input) {
+        const now = new Date();
+        const row = {
+          id: randomUUID(),
+          name: input.name,
+          description: input.description ?? "",
+          instructions: input.instructions,
+          modelProvider: input.model.provider,
+          modelName: input.model.model,
+          toolGrants: input.tools ?? [],
+          triggers: input.triggers ?? [{ kind: "manual" }],
+          approvalPolicy: DEFAULT_APPROVAL,
+          maxSteps: input.limits.maxSteps,
+          maxUsdPerRun: input.limits.maxUsdPerRun,
+          maxUsdPerDay: input.limits.maxUsdPerDay,
+          status: input.status ?? "active",
+          version: 1,
+          createdAt: now,
+          updatedAt: now,
+        };
+        await db.insert(agentsTable).values(row);
+        return toAgent(row);
+      },
+      async update(id, patch) {
+        const current = await this.get(id);
+        if (!current) throw new Error(`Agent ${id} not found`);
+        const next: Agent = {
+          ...current,
+          ...patch,
+          limits: patch.limits ?? current.limits,
+          model: patch.model ?? current.model,
+          updatedAt: new Date(),
+        };
+        await db
+          .update(agentsTable)
+          .set({
+            name: next.name,
+            description: next.description,
+            instructions: next.instructions,
+            modelProvider: next.model.provider,
+            modelName: next.model.model,
+            maxSteps: next.limits.maxSteps,
+            maxUsdPerRun: next.limits.maxUsdPerRun,
+            maxUsdPerDay: next.limits.maxUsdPerDay,
+            status: next.status,
+            toolGrants: next.tools,
+            updatedAt: next.updatedAt,
+          })
+          .where(eq(agentsTable.id, id));
+        return next;
+      },
+      async delete(id) {
+        const [existing] = await db.select({ id: agentsTable.id }).from(agentsTable).where(eq(agentsTable.id, id)).limit(1);
+        if (!existing) return false;
+        await db.delete(agentsTable).where(eq(agentsTable.id, id));
+        return true;
+      },
+    },
+    runs: {
+      async list(agentId) {
+        const rows = agentId
+          ? await db.select().from(runsTable).where(eq(runsTable.agentId, agentId)).orderBy(desc(runsTable.startedAt))
+          : await db.select().from(runsTable).orderBy(desc(runsTable.startedAt));
+        return rows.map(toRun);
+      },
+      async get(id) {
+        const [row] = await db.select().from(runsTable).where(eq(runsTable.id, id)).limit(1);
+        return row ? toRun(row) : null;
+      },
+      async create(input: NewRun) {
+        const row = {
+          id: randomUUID(),
+          agentId: input.agentId,
+          agentVersion: input.agentVersion,
+          trigger: input.trigger,
+          input: input.input,
+          output: null,
+          status: "queued",
+          startedAt: new Date(),
+          endedAt: null,
+          costUsd: 0,
+          tokensIn: 0,
+          tokensOut: 0,
+          traceId: "",
+          error: null,
+        };
+        await db.insert(runsTable).values(row);
+        return toRun(row);
+      },
+      async claim(id) {
+        const claimed = await db
+          .update(runsTable)
+          .set({ status: "running", startedAt: new Date() })
+          .where(and(eq(runsTable.id, id), eq(runsTable.status, "queued")))
+          .returning();
+        if (claimed[0]) return toRun(claimed[0]);
+        const resumed = await db
+          .update(runsTable)
+          .set({ status: "running" })
+          .where(and(eq(runsTable.id, id), eq(runsTable.status, "waiting_approval")))
+          .returning();
+        if (resumed[0]) return toRun(resumed[0]);
+        const current = await this.get(id);
+        if (current?.status === "running") return current;
+        return null;
+      },
+      async update(id, patch: RunPatch) {
+        const current = await this.get(id);
+        if (!current) throw new Error(`Run ${id} not found`);
+        const next = apply(current, patch);
+        await db
+          .update(runsTable)
+          .set({
+            status: next.status,
+            output: next.output ?? null,
+            endedAt: next.endedAt ?? null,
+            costUsd: next.costUsd,
+            tokensIn: next.tokensIn,
+            tokensOut: next.tokensOut,
+            traceId: next.traceId,
+            error: next.error ?? null,
+            startedAt: next.startedAt,
+          })
+          .where(eq(runsTable.id, id));
+        return next;
+      },
+      async appendStep(runId, draft) {
+        const existing = await db.select({ idx: stepsTable.idx }).from(stepsTable).where(eq(stepsTable.runId, runId));
+        const idx = existing.length;
+        const row = {
+          id: randomUUID(),
+          runId,
+          idx,
+          kind: draft.kind,
+          payload: payloadOf(draft),
+          startedAt: draft.startedAt,
+          endedAt: draft.endedAt,
+        };
+        await db.insert(stepsTable).values(row);
+        return stepFrom(row);
+      },
+      async steps(runId) {
+        const rows = await db.select().from(stepsTable).where(eq(stepsTable.runId, runId)).orderBy(asc(stepsTable.idx));
+        return rows.map(stepFrom);
+      },
+      async spendToday(agentId) {
+        const rows = await todayRuns(db, agentId);
+        return rows.reduce((sum, run) => sum + run.costUsd, 0);
+      },
+      async countToday(agentId) {
+        const rows = await todayRuns(db, agentId);
+        return rows.length;
+      },
+    },
+    connectors: {
+      async list() {
+        const rows = await db.select().from(connectorsTable);
+        return rows.map(toConnector);
+      },
+      async get(id) {
+        const [row] = await db.select().from(connectorsTable).where(eq(connectorsTable.id, id)).limit(1);
+        return row ? toConnector(row) : null;
+      },
+      async save(connector) {
+        const [existing] = await db.select().from(connectorsTable).where(eq(connectorsTable.id, connector.id)).limit(1);
+        const row = {
+          id: connector.id,
+          name: connector.name,
+          url: connector.url,
+          authSecretKey: connector.authSecret?.key ?? null,
+          tools: connector.tools,
+          status: connector.status,
+          lastSyncAt: connector.lastSyncAt ?? null,
+        };
+        if (existing) await db.update(connectorsTable).set(row).where(eq(connectorsTable.id, connector.id));
+        else await db.insert(connectorsTable).values(row);
+        return connector;
+      },
+    },
+    approvals: {
+      async create(input) {
+        const row = {
+          id: randomUUID(),
+          runId: input.runId,
+          stepId: input.stepId,
+          connectorId: input.connectorId,
+          tool: input.tool,
+          args: input.args ?? {},
+          reason: input.reason,
+          status: "pending",
+          decidedBy: null,
+          decidedAt: null,
+          comment: input.comment ?? null,
+          createdAt: input.createdAt ?? new Date(),
+          expiresAt: input.expiresAt ?? new Date(Date.now() + 24 * 60 * 60 * 1000),
+        };
+        await db.insert(approvalsTable).values(row);
+        return toApproval(row);
+      },
+      async forRun(runId) {
+        const rows = await db.select().from(approvalsTable).where(eq(approvalsTable.runId, runId));
+        return rows.map(toApproval);
+      },
+      async list() {
+        const rows = await db.select().from(approvalsTable);
+        return rows.map(toApproval);
+      },
+      async pending() {
+        const rows = await db.select().from(approvalsTable).where(eq(approvalsTable.status, "pending"));
+        return rows.map(toApproval);
+      },
+      async get(id) {
+        const [row] = await db.select().from(approvalsTable).where(eq(approvalsTable.id, id)).limit(1);
+        return row ? toApproval(row) : null;
+      },
+      async decide(id, decision) {
+        const [current] = await db.select().from(approvalsTable).where(eq(approvalsTable.id, id)).limit(1);
+        if (!current) throw new Error(`Approval ${id} not found`);
+        const decidedAt = new Date();
+        const comment = decision.comment !== undefined ? decision.comment : current.comment;
+        await db
+          .update(approvalsTable)
+          .set({ status: decision.status, decidedBy: decision.userId ?? current.decidedBy, decidedAt, comment })
+          .where(eq(approvalsTable.id, id));
+        return toApproval({ ...current, status: decision.status, decidedBy: decision.userId ?? current.decidedBy, decidedAt, comment });
+      },
+    },
+    webhooks: {
+      async claim(agentId, signature, seenAt) {
+        const [existing] = await db
+          .select({ id: webhookReceiptsTable.id })
+          .from(webhookReceiptsTable)
+          .where(and(eq(webhookReceiptsTable.agentId, agentId), eq(webhookReceiptsTable.signature, signature)))
+          .limit(1);
+        if (existing) return false;
+        await db.insert(webhookReceiptsTable).values({ id: randomUUID(), agentId, signature, seenAt });
+        return true;
+      },
+    },
+  };
+}
+
+async function todayRuns(db: DB, agentId?: string) {
+  const start = new Date();
+  start.setUTCHours(0, 0, 0, 0);
+  const where = agentId ? and(gte(runsTable.startedAt, start), eq(runsTable.agentId, agentId)) : gte(runsTable.startedAt, start);
+  return db.select().from(runsTable).where(where);
+}
+
+function normalizeEmail(email: string): string {
+  return email.trim().toLowerCase();
+}
+
+function toUser(row: { id: string; email: string; role: Role; createdAt: Date }): User {
+  return { id: row.id, email: row.email, role: row.role, createdAt: row.createdAt };
+}
+
+function toAgent(row: typeof agentsTable.$inferSelect): Agent {
+  return {
+    id: row.id,
+    name: row.name,
+    description: row.description,
+    instructions: row.instructions,
+    model: { provider: row.modelProvider, model: row.modelName },
+    tools: row.toolGrants,
+    triggers: row.triggers,
+    approval: row.approvalPolicy,
+    limits: { maxSteps: row.maxSteps, maxUsdPerRun: row.maxUsdPerRun, maxUsdPerDay: row.maxUsdPerDay },
+    status: row.status,
+    version: row.version,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  };
+}
+
+function toConnector(row: typeof connectorsTable.$inferSelect): Connector {
+  return {
+    id: row.id,
+    name: row.name,
+    url: row.url,
+    authSecret: row.authSecretKey ? { key: row.authSecretKey } : undefined,
+    tools: row.tools,
+    status: row.status as Connector["status"],
+    lastSyncAt: row.lastSyncAt ?? undefined,
+  };
+}
+
+function toApproval(row: typeof approvalsTable.$inferSelect): Approval {
+  return {
+    id: row.id,
+    runId: row.runId,
+    stepId: row.stepId,
+    connectorId: row.connectorId,
+    tool: row.tool,
+    args: row.args,
+    reason: row.reason,
+    status: row.status as Approval["status"],
+    decidedBy: row.decidedBy ?? undefined,
+    decidedAt: row.decidedAt ?? undefined,
+    comment: row.comment ?? undefined,
+    createdAt: row.createdAt ?? row.expiresAt,
+    expiresAt: row.expiresAt,
+  };
+}
+
+function toRun(row: {
+  id: string;
+  agentId: string;
+  agentVersion: number;
+  trigger: string;
+  input: string;
+  output: string | null;
+  status: string;
+  startedAt: Date;
+  endedAt: Date | null;
+  costUsd: number;
+  tokensIn: number;
+  tokensOut: number;
+  traceId: string;
+  error: string | null;
+}): Run {
+  return {
+    id: row.id,
+    agentId: row.agentId,
+    agentVersion: row.agentVersion,
+    trigger: row.trigger as RunTrigger,
+    input: row.input,
+    output: row.output ?? undefined,
+    status: row.status as RunStatus,
+    startedAt: row.startedAt,
+    endedAt: row.endedAt ?? undefined,
+    costUsd: row.costUsd,
+    tokensIn: row.tokensIn,
+    tokensOut: row.tokensOut,
+    traceId: row.traceId,
+    error: row.error ?? undefined,
+  };
+}
+
+function apply(run: Run, patch: RunPatch): Run {
+  return {
+    ...run,
+    status: patch.status ?? run.status,
+    output: patch.output ?? run.output,
+    endedAt: patch.endedAt ?? run.endedAt,
+    costUsd: patch.costUsd ?? run.costUsd,
+    tokensIn: patch.tokensIn ?? run.tokensIn,
+    tokensOut: patch.tokensOut ?? run.tokensOut,
+    traceId: patch.traceId ?? run.traceId,
+    error: patch.error ?? run.error,
+    startedAt: patch.startedAt ?? run.startedAt,
+  };
+}
+
+function payloadOf(draft: StepDraft): Record<string, unknown> {
+  if (draft.kind === "llm") {
+    return { model: draft.model, tokensIn: draft.tokensIn, tokensOut: draft.tokensOut, costUsd: draft.costUsd, text: draft.text, ms: draft.ms };
+  }
+  if (draft.kind === "tool") return { call: draft.call };
+  if (draft.kind === "approval") return { approvalId: draft.approvalId };
+  return { message: draft.message, ms: draft.ms };
+}
+
+function stepFrom(row: { id: string; runId: string; idx: number; kind: string; payload: unknown; startedAt: Date; endedAt: Date }): Step {
+  const payload = row.payload as Record<string, never>;
+  const base = { id: row.id, runId: row.runId, idx: row.idx, startedAt: row.startedAt, endedAt: row.endedAt };
+  if (row.kind === "llm") return { ...base, kind: "llm", ...payload } as Step;
+  if (row.kind === "tool") return { ...base, kind: "tool", ...payload } as Step;
+  if (row.kind === "approval") return { ...base, kind: "approval", ...payload } as Step;
+  return { ...base, kind: "error", ...payload } as Step;
+}
+
+export type { Org };

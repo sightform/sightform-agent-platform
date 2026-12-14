@@ -1,0 +1,8 @@
+@import "tailwindcss";
+@import "@sightform/ui/fonts.css";
+@import "@sightform/ui/tokens.css";
+@import "@sightform/ui/theme.css";
+@import "./variant-b.css";
+
+@source "../../**/*.{ts,tsx}";
+@source "../../../../packages/ui/src/**/*.{ts,tsx}";

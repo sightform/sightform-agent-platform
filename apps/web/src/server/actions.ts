@@ -1,0 +1,196 @@
+"use server";
+
+import { redirect } from "next/navigation";
+import { dailyCapMessage, dailyCapReached } from "@/domain/cost";
+import { canApprove, canWrite, DEFAULT_MAX_STEPS, PAUSE_ALL_MESSAGE, type ModelRef, type Trigger } from "@/domain/types";
+import { cronValid } from "@/triggers/schedule";
+import { WEBHOOK_SECRET_REF } from "@/triggers/webhook";
+import { getEngine, getModels, getStore } from "@/server/container";
+import { currentSession } from "@/server/session";
+
+function parseModel(value: string): ModelRef | null {
+  const slash = value.indexOf("/");
+  if (slash <= 0 || slash === value.length - 1) return null;
+  return { provider: value.slice(0, slash), model: value.slice(slash + 1) };
+}
+
+async function allowed(model: ModelRef): Promise<boolean> {
+  const models = await getModels().listModels();
+  return models.some((item) => item.provider === model.provider && item.model === model.model);
+}
+
+function parseTrigger(formData: FormData): Trigger | string {
+  const kind = String(formData.get("trigger") ?? "manual");
+  if (kind === "manual" || kind === "") return { kind: "manual" };
+  if (kind === "schedule") {
+    const cron = String(formData.get("cron") ?? "").trim();
+    const tz = String(formData.get("timezone") ?? "UTC").trim() || "UTC";
+    const input = String(formData.get("scheduleInput") ?? "").trim();
+    if (!cronValid(cron)) return "Cron must be five fields of stars or numbers.";
+    try {
+      new Intl.DateTimeFormat("en-US", { timeZone: tz }).format(new Date());
+    } catch {
+      return "Timezone is not recognized.";
+    }
+    return { kind: "schedule", cron, tz, input: input || undefined };
+  }
+  if (kind === "webhook") {
+    const windowSec = Number(formData.get("replayWindowSec") ?? 300);
+    if (!Number.isFinite(windowSec) || windowSec < 1 || windowSec > 86_400) return "Replay window must be between 1 and 86400 seconds.";
+    return { kind: "webhook", secretRef: { key: WEBHOOK_SECRET_REF }, replayWindowSec: Math.round(windowSec) };
+  }
+  return "Pick a trigger.";
+}
+
+function formError(name: string, instructions: string, model: ModelRef | null, runCap: number): string | null {
+  if (!name || name.length > 80) return "Name is required (80 characters max).";
+  if (!instructions || instructions.length > 8000) return "Instructions are required.";
+  if (!model) return "Pick a model.";
+  if (!Number.isFinite(runCap) || runCap <= 0 || runCap > 100000) return "Run cap must be a positive USD amount.";
+  return null;
+}
+
+export async function createAgentAction(formData: FormData): Promise<void> {
+  const session = await currentSession();
+  if (!session) redirect("/login");
+  if (!canWrite(session.role)) redirect("/agents?error=You%20cannot%20create%20agents");
+  const name = String(formData.get("name") ?? "").trim();
+  const instructions = String(formData.get("instructions") ?? "").trim();
+  const model = parseModel(String(formData.get("model") ?? ""));
+  const runCap = Number(formData.get("runCapUsd"));
+  const trigger = parseTrigger(formData);
+  const error = formError(name, instructions, model, runCap) ?? (typeof trigger === "string" ? trigger : null);
+  if (error || !model || typeof trigger === "string" || !(await allowed(model))) {
+    redirect(`/agents/new?error=${encodeURIComponent(error ?? "That model is not available.")}`);
+  }
+  const store = await getStore();
+  const org = await store.org.get();
+  const tools = formData
+    .getAll("grant")
+    .map(String)
+    .flatMap((value) => {
+      const slash = value.indexOf("/");
+      if (slash <= 0 || slash === value.length - 1) return [];
+      return [{ connectorId: value.slice(0, slash), tool: value.slice(slash + 1) }];
+    });
+  const agent = await store.agents.create({
+    name,
+    instructions,
+    model,
+    status: "active",
+    tools,
+    triggers: [trigger],
+    limits: { maxSteps: DEFAULT_MAX_STEPS, maxUsdPerRun: runCap, maxUsdPerDay: org?.dailyCapUsd ?? 25 },
+  });
+  redirect(`/agents/${agent.id}`);
+}
+
+export async function updateAgentAction(formData: FormData): Promise<void> {
+  const session = await currentSession();
+  if (!session) redirect("/login");
+  if (!canWrite(session.role)) redirect("/agents");
+  const id = String(formData.get("agentId") ?? "");
+  const name = String(formData.get("name") ?? "").trim();
+  const instructions = String(formData.get("instructions") ?? "").trim();
+  const model = parseModel(String(formData.get("model") ?? ""));
+  const runCap = Number(formData.get("runCapUsd"));
+  const error = formError(name, instructions, model, runCap);
+  if (error || !model || !(await allowed(model))) {
+    redirect(`/agents/${id}?error=${encodeURIComponent(error ?? "That model is not available.")}`);
+  }
+  const store = await getStore();
+  const org = await store.org.get();
+  const current = await store.agents.get(id);
+  if (!current) redirect("/agents");
+  await store.agents.update(id, {
+    name,
+    instructions,
+    model,
+    limits: { ...current.limits, maxUsdPerRun: runCap, maxUsdPerDay: org?.dailyCapUsd ?? current.limits.maxUsdPerDay },
+  });
+  redirect(`/agents/${id}?saved=1`);
+}
+
+export async function setAgentStatusAction(formData: FormData): Promise<void> {
+  const session = await currentSession();
+  if (!session) redirect("/login");
+  if (!canWrite(session.role)) redirect("/agents");
+  const id = String(formData.get("agentId") ?? "");
+  const status = formData.get("status") === "paused" ? "paused" : "active";
+  const store = await getStore();
+  const current = await store.agents.get(id);
+  if (!current) redirect("/agents");
+  await store.agents.update(id, { status });
+  redirect(`/agents/${id}`);
+}
+
+export async function deleteAgentAction(formData: FormData): Promise<void> {
+  const session = await currentSession();
+  if (!session) redirect("/login");
+  if (!canWrite(session.role)) redirect("/agents");
+  const id = String(formData.get("agentId") ?? "");
+  const store = await getStore();
+  const current = await store.agents.get(id);
+  if (!current) redirect("/agents");
+  const confirmName = String(formData.get("confirmName") ?? "");
+  if (confirmName !== current.name) {
+    redirect(`/agents/${id}?error=${encodeURIComponent("Type the agent name to confirm delete.")}`);
+  }
+  await store.agents.delete(id);
+  redirect("/agents");
+}
+
+export async function runAgentAction(formData: FormData): Promise<void> {
+  const session = await currentSession();
+  if (!session) redirect("/login");
+  if (!canWrite(session.role)) redirect("/agents?error=You%20cannot%20run%20agents");
+  const agentId = String(formData.get("agentId") ?? "");
+  const input = String(formData.get("input") ?? "").trim() || "Run this task.";
+  const store = await getStore();
+  const agent = await store.agents.get(agentId);
+  if (!agent) redirect("/agents");
+  if (agent.status === "paused") redirect(`/agents/${agentId}?error=${encodeURIComponent("This agent is paused.")}`);
+  const org = await store.org.get();
+  if (org?.paused) redirect(`/agents/${agentId}?error=${encodeURIComponent(PAUSE_ALL_MESSAGE)}`);
+  const spentToday = await store.runs.spendToday();
+  if (org && dailyCapReached(spentToday, org.dailyCapUsd)) {
+    redirect(`/agents/${agentId}?error=${encodeURIComponent(dailyCapMessage(spentToday, org.dailyCapUsd))}`);
+  }
+  const run = await store.runs.create({ agentId: agent.id, agentVersion: agent.version, trigger: "manual", input });
+  await getEngine().enqueue(run.id);
+  redirect(`/runs/${run.id}`);
+}
+
+export async function decideApprovalAction(formData: FormData): Promise<void> {
+  const session = await currentSession();
+  if (!session) redirect("/login");
+  const runId = String(formData.get("runId") ?? "");
+  if (!canApprove(session.role)) redirect(`/runs/${runId}`);
+  const approvalId = String(formData.get("approvalId") ?? "");
+  const decision = formData.get("decision") === "rejected" ? "rejected" : "approved";
+  const comment = String(formData.get("comment") ?? "").trim();
+  const store = await getStore();
+  await store.approvals.decide(approvalId, { status: decision, userId: session.userId, comment: comment || undefined });
+  await getEngine().signalApproval({ approvalId, runId, status: decision });
+  const returnTo = String(formData.get("returnTo") ?? "");
+  redirect(returnTo.startsWith("/") && !returnTo.startsWith("//") ? returnTo : `/runs/${runId}`);
+}
+
+export async function setPauseAllAction(formData: FormData): Promise<void> {
+  const session = await currentSession();
+  if (!session) redirect("/login");
+  if (session.role !== "owner") redirect("/settings");
+  const store = await getStore();
+  const org = await store.org.get();
+  if (!org) redirect("/settings");
+  const paused = formData.get("paused") === "1";
+  await store.org.save({ ...org, paused });
+  if (paused) {
+    const engine = getEngine();
+    for (const approval of await store.approvals.pending()) {
+      await store.approvals.decide(approval.id, { status: "rejected", userId: session.userId, comment: PAUSE_ALL_MESSAGE });
+      await engine.signalApproval({ approvalId: approval.id, runId: approval.runId, status: "rejected" });
+    }
+  }
+  redirect("/settings");
+}

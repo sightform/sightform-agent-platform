@@ -1,0 +1,119 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import Link from "next/link";
+import { Button } from "@sightform/ui";
+import { formatDuration, formatUsd, formatWhen, sumStepCosts } from "@/domain/cost";
+import { isTerminal } from "@/domain/types";
+import { decideApprovalAction } from "@/server/actions";
+import type { RunView } from "@/server/view";
+
+export function RunLive({ initial }: { initial: RunView }) {
+  const [data, setData] = useState(initial);
+  const status = data.run.status;
+  const cost = sumStepCosts(data.steps);
+
+  useEffect(() => {
+    if (isTerminal(status)) return;
+    const timer = setInterval(async () => {
+      const response = await fetch(`/api/runs/${data.run.id}`, { cache: "no-store" });
+      if (!response.ok) return;
+      setData((await response.json()) as RunView);
+    }, 700);
+    return () => clearInterval(timer);
+  }, [data.run.id, status]);
+
+  return (
+    <div>
+      <p className="lg-subtitle">
+        <Link href="/runs" className="underline-offset-2 hover:underline">
+          Runs
+        </Link>
+        <span aria-hidden="true"> / </span>
+        <Link href={`/agents/${data.run.agentId}`} className="underline-offset-2 hover:underline">
+          {data.agentName}
+        </Link>
+      </p>
+      <div className="mt-2 flex flex-wrap items-end justify-between gap-3">
+        <h1 className="lg-title">Run</h1>
+        <p className="font-num text-[13px] text-lg-muted">{data.run.status.replaceAll("_", " ")}</p>
+      </div>
+
+      <div className="sf-plate mt-6 grid gap-4 p-4 sm:grid-cols-4">
+        <Stat label="Status" value={data.run.status.replaceAll("_", " ")} />
+        <Stat label="Duration" value={formatDuration(data.run.startedAt, data.run.endedAt)} />
+        <Stat label="Cost" value={formatUsd(cost)} />
+        <Stat label="Tokens" value={`${data.run.tokensIn} in / ${data.run.tokensOut} out`} />
+      </div>
+      <p className="mt-3 break-all font-num text-[12px] text-lg-muted">Trace id {data.run.traceId || "pending"}</p>
+      <p className="mt-1 text-[12px] text-lg-muted">
+        {data.run.trigger} · started {formatWhen(data.run.startedAt)}
+      </p>
+
+      <h2 className="mt-8 text-[18px] text-lg-ink">Input</h2>
+      <p className="sf-plate mt-2 whitespace-pre-wrap p-4 text-[14px] text-lg-body">{data.run.input}</p>
+
+      <h2 className="mt-8 text-[18px] text-lg-ink">Timeline</h2>
+      <ol aria-live="polite" className="mt-3 grid gap-3">
+        {data.steps.length === 0 ? (
+          <li className="sf-plate p-4 text-[14px] text-lg-muted">Waiting for the first step.</li>
+        ) : (
+          data.steps.map((step) => (
+            <li key={step.id} className="sf-plate p-4">
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <p className="font-num text-[12px] uppercase tracking-wide text-lg-muted">
+                  {step.idx + 1} {step.kind}
+                  {step.model ? ` · ${step.model}` : ""}
+                  {step.tool ? ` · ${step.tool}` : ""}
+                </p>
+                <p className="font-num text-[12px] text-lg-ink">
+                  {step.kind === "llm" ? `${step.tokensIn} in / ${step.tokensOut} out · ${formatUsd(step.costUsd ?? 0)} · ` : ""}
+                  {step.ms !== undefined ? `${step.ms}ms` : ""}
+                </p>
+              </div>
+              {step.kind === "llm" ? <p className="mt-2 whitespace-pre-wrap text-[14px] text-lg-body">{step.text}</p> : null}
+              {step.kind === "error" ? <p className="mt-2 text-[14px] text-lg-body">{step.message}</p> : null}
+              {step.kind === "tool" && step.detail ? <p className="mt-2 whitespace-pre-wrap text-[14px] text-lg-body">{step.detail}</p> : null}
+              {step.kind === "approval" ? <p className="mt-2 text-[14px] text-lg-body">{step.detail ?? "Waiting for approval"}</p> : null}
+            </li>
+          ))
+        )}
+      </ol>
+      {data.pendingApproval ? (
+        <form action={decideApprovalAction} className="sf-plate mt-4 grid gap-3 p-4">
+          <h2 className="text-[16px] text-lg-ink">Waiting for approval</h2>
+          <p className="text-[14px] text-lg-body">
+            {data.pendingApproval.tool} · {data.pendingApproval.reason}
+          </p>
+          <p className="whitespace-pre-wrap font-num text-[13px] text-lg-body">{data.pendingApproval.args}</p>
+          <input type="hidden" name="runId" value={data.run.id} />
+          <input type="hidden" name="approvalId" value={data.pendingApproval.id} />
+          <div className="flex gap-2">
+            <Button type="submit" name="decision" value="approved" variant="black">
+              Approve
+            </Button>
+            <Button type="submit" name="decision" value="rejected" variant="ghost">
+              Reject
+            </Button>
+          </div>
+        </form>
+      ) : null}
+      {data.run.output ? (
+        <>
+          <h2 className="mt-8 text-[18px] text-lg-ink">Result</h2>
+          <p className="sf-plate mt-2 whitespace-pre-wrap p-4 text-[14px] text-lg-body">{data.run.output}</p>
+        </>
+      ) : null}
+      {data.run.error ? <p className="mt-4 text-[13px] text-lg-ink">{data.run.error}</p> : null}
+    </div>
+  );
+}
+
+function Stat({ label, value }: { label: string; value: React.ReactNode }) {
+  return (
+    <div className="min-w-0">
+      <p className="text-[11px] uppercase tracking-wide text-lg-muted">{label}</p>
+      <p className="mt-1 truncate font-num text-[18px] text-lg-ink">{value}</p>
+    </div>
+  );
+}

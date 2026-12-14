@@ -1,0 +1,90 @@
+import type { Agent, AgentStatus, Approval, Connector, ID, ModelRef, Org, Role, Run, RunStatus, RunTrigger, Step, StepDraft, ToolGrant, User } from "@/domain/types";
+
+export interface NewAgent {
+  name: string;
+  description?: string;
+  instructions: string;
+  model: ModelRef;
+  limits: Agent["limits"];
+  status?: AgentStatus;
+  tools?: ToolGrant[];
+  triggers?: Agent["triggers"];
+}
+
+export interface NewRun {
+  agentId: ID;
+  agentVersion: number;
+  trigger: RunTrigger;
+  input: string;
+}
+
+export interface RunPatch {
+  status?: RunStatus;
+  output?: string;
+  endedAt?: Date;
+  costUsd?: number;
+  tokensIn?: number;
+  tokensOut?: number;
+  traceId?: string;
+  error?: string;
+  startedAt?: Date;
+}
+
+/**
+ * Seam 3. Repository interface. Callers see domain types only.
+ * v0 ships one adapter: Postgres via Drizzle (a URL, bundled or managed).
+ * Publish lands later. Approvals are the inbox; pause-all lives on the org row.
+ */
+export interface Store {
+  id: string;
+  org: {
+    get: () => Promise<Org | null>;
+    save: (org: Org) => Promise<Org>;
+  };
+  users: {
+    get: (id: ID) => Promise<User | null>;
+    list: () => Promise<User[]>;
+    findByEmail: (email: string) => Promise<User | null>;
+    create: (input: { email: string; role: Role; password: string }) => Promise<User>;
+    verifyPassword: (email: string, password: string) => Promise<User | null>;
+  };
+  agents: {
+    list: () => Promise<Agent[]>;
+    get: (id: ID) => Promise<Agent | null>;
+    create: (input: NewAgent) => Promise<Agent>;
+    update: (
+      id: ID,
+      patch: Partial<Pick<Agent, "name" | "description" | "instructions" | "model" | "limits" | "status" | "tools">>,
+    ) => Promise<Agent>;
+    delete: (id: ID) => Promise<boolean>;
+  };
+  runs: {
+    list: (agentId?: ID) => Promise<Run[]>;
+    get: (id: ID) => Promise<Run | null>;
+    create: (input: NewRun) => Promise<Run>;
+    /** Move queued -> running. Returns the run when it is running, or null when it is already terminal. */
+    claim: (id: ID) => Promise<Run | null>;
+    update: (id: ID, patch: RunPatch) => Promise<Run>;
+    appendStep: (runId: ID, step: StepDraft) => Promise<Step>;
+    steps: (runId: ID) => Promise<Step[]>;
+    spendToday: (agentId?: ID) => Promise<number>;
+    countToday: (agentId?: ID) => Promise<number>;
+  };
+  connectors: {
+    list: () => Promise<Connector[]>;
+    get: (id: ID) => Promise<Connector | null>;
+    save: (connector: Connector) => Promise<Connector>;
+  };
+  approvals: {
+    create: (input: Omit<Approval, "id" | "status" | "expiresAt" | "createdAt"> & { expiresAt?: Date; createdAt?: Date }) => Promise<Approval>;
+    forRun: (runId: ID) => Promise<Approval[]>;
+    list: () => Promise<Approval[]>;
+    pending: () => Promise<Approval[]>;
+    get: (id: ID) => Promise<Approval | null>;
+    decide: (id: ID, decision: { status: "approved" | "rejected" | "expired"; userId?: ID; comment?: string }) => Promise<Approval>;
+  };
+  webhooks: {
+    /** True the first time this signature is seen for the agent. */
+    claim: (agentId: ID, signature: string, seenAt: Date) => Promise<boolean>;
+  };
+}

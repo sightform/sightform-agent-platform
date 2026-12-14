@@ -1,0 +1,19 @@
+{
+  "name": "sightform-agent-platform",
+  "description": "Sightform Agent Platform — map one painful workflow and ship automations you own, in your stack.",
+  "private": true,
+  "version": "0.1.0",
+  "scripts": {
+    "dev": "pnpm --filter web dev",
+    "build": "pnpm --filter web build",
+    "start": "pnpm --filter web start",
+    "typecheck": "pnpm --filter web typecheck",
+    "test": "pnpm --filter web test",
+    "test:e2e": "pnpm --filter web test:e2e",
+    "audit:ui": "node packages/ui/scripts/audit.mjs"
+  },
+  "packageManager": "pnpm@10.11.0",
+  "engines": {
+    "node": ">=22"
+  }
+}

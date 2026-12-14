@@ -1,0 +1,544 @@
+/*
+ * soft-liquid-glass-ui v2 — REPLICATION tokens + material layer (plain CSS, framework-agnostic)
+ *
+ * Goal: reproduce the x6sense reference (3 stills + 1 video, Dec 2 2026) as closely as CSS allows.
+ * Provenance tags:
+ *   [M] measured  = pixel-sampled from the reference images (see references/fidelity-rubric.md for the profiles)
+ *   [C] confirmed = visible in the reference, not numerically measured
+ *   [G] guess     = inferred / chosen to approximate what CSS cannot measure (blur radius, alpha)
+ *
+ * Variants (set on <html> or any wrapper):  data-variant="fieldnote" (default) | "mono" | "frost"
+ *   fieldnote = the video: light #E2E3E7 studio, near-opaque white panes, black pills, lime accents
+ *   mono      = still 1: mid-gray studio, monochrome glass panes, dark rail in a glass tray, mint delta
+ *   frost     = stills 2 + 3: light gray (or cool blue-gray with .lg-studio--cool) studio, thick clear/blue lens glass
+ *
+ * Use with Tailwind v4: import this file, then theme.css. Without Tailwind: use the .lg-* classes directly.
+ */
+
+:root,
+[data-variant="fieldnote"] {
+  /* ---------- Studio backdrop ---------- */
+  --lg-studio-top: #f1f2f4;          /* [G] top light */
+  --lg-studio: #e2e3e7;              /* [M] video backdrop */
+  --lg-studio-bottom: #d9dadf;       /* [G] floor of the sweep */
+
+  /* ---------- Surfaces ---------- */
+  --lg-window-fill: rgb(238 239 241 / 0.86); /* [M] #EEEFF1 window, slightly translucent */
+  --lg-pane-fill: rgb(255 255 255 / 0.55);   /* [C] sidebar column reads as a lighter glass card */
+  --lg-main-fill: #f5f6f8;                   /* [M] main pane: near-opaque */
+  --lg-card-fill: #ffffff;                   /* [C] hero + list cards are white plates */
+  --lg-card-edge: rgb(16 16 16 / 0.06);      /* [G] */
+  --lg-card-shadow: 0 1px 2px rgb(0 0 0 / 0.04), 0 8px 24px -12px rgb(0 0 0 / 0.12); /* [G] */
+
+  /* ---------- Ink ---------- */
+  --lg-ink: #16181a;                 /* [C] near-black headings and numerals */
+  --lg-ink-body: #262a2d;            /* [M] */
+  --lg-ink-muted: #8a8f96;           /* [C] datelines, meta labels (low contrast in the source) */
+  --lg-ink-faint: #c4c7cc;           /* [C] inactive dots, axis */
+
+  /* ---------- Glass (lens) material ---------- */
+  --lg-glass-fill: rgb(255 255 255 / 0.42);
+  --lg-glass-fill-raised: linear-gradient(180deg, rgb(255 255 255 / 0.95), rgb(255 255 255 / 0.78));
+  --lg-glass-rim: rgb(255 255 255 / 0.95);       /* top edge */
+  --lg-glass-rim-dim: rgb(255 255 255 / 0.55);   /* other edges */
+  --lg-glass-caustic: rgb(255 255 255 / 0.9);    /* bright inner bottom edge */
+  --lg-glass-ring: rgb(255 255 255 / 0.45);      /* inner double contour */
+  --lg-glass-drop: 0 10px 30px -12px rgb(0 0 0 / 0.18), 0 1px 2px rgb(0 0 0 / 0.06);
+  --lg-glass-raised-drop: 0 6px 14px -6px rgb(0 0 0 / 0.22), 0 1px 2px rgb(0 0 0 / 0.08);
+  --lg-window-drop: 0 40px 80px -30px rgb(0 0 0 / 0.25), 0 2px 6px rgb(0 0 0 / 0.06);
+
+  /* ---------- Rail ---------- */
+  --lg-rail: #1c1c1e;                /* [C] dark capsule */
+  --lg-rail-active: #3a3a3d;         /* [C] rounded-square active slot */
+  --lg-rail-icon: rgb(255 255 255 / 0.62);
+  --lg-tray-fill: rgb(255 255 255 / 0.5);
+
+  /* ---------- Accent + status ---------- */
+  --lg-accent: #c7dd45;              /* [M] lime: chips, badge, selection ring, "now" marker */
+  --lg-accent-bright: #d1f055;       /* [M] */
+  --lg-accent-ink: #1d2108;          /* [G] ink on lime */
+  --lg-positive: #c7dd45;            /* delta chip uses lime in the video */
+  --lg-positive-ink: #1d2108;
+  --lg-primary: #111112;             /* [C] solid black pill */
+  --lg-primary-ink: #ffffff;
+  --lg-dot: #161718;                 /* [C] lit histogram dots */
+
+  /* ---------- Neutral helpers (dividers, tiles, hovers): tokenised so a dark theme can flip them ---------- */
+  --lg-hairline: rgb(0 0 0 / 0.06);
+  --lg-tile: rgb(0 0 0 / 0.045);
+  --lg-hover: rgb(0 0 0 / 0.035);
+  --lg-queue-card: #ffffff;
+  --lg-mark: #1b1b1d;                /* workspace mark / avatar */
+  --lg-mark-ink: #ffffff;
+  --lg-chip-dark: #151517;           /* "Slow 3.1x" chip, now-tag, icon tiles on dark */
+  --lg-chip-dark-ink: #ffffff;
+  --lg-count-fill: rgb(0 0 0 / 0.05);
+  --lg-studio-glow: rgb(255 255 255 / 0.35);
+
+  /* ---------- Type ---------- */
+  --lg-font-sans: "Geist Variable", var(--font-geist-sans, "Geist"), "SF Pro Text", -apple-system, system-ui, sans-serif;
+  --lg-font-num: "Geist Mono Variable", var(--font-geist-mono, "Geist Mono"), "SF Mono", ui-monospace, monospace;
+  --lg-title-weight: 500;            /* [C] "Overview" */
+  --lg-title-size: 30px;             /* [C] */
+  --lg-subtitle-size: 11.5px;        /* [C] dateline */
+  --lg-kpi-weight: 300;              /* [C] thin "340" */
+  --lg-kpi-color: var(--lg-ink);
+
+  /* ---------- Geometry (CSS px at a ~1280-1440 wide window) ---------- */
+  --lg-radius-window: 26px;          /* [G] */
+  --lg-radius-pane: 18px;            /* [G] */
+  --lg-radius-card: 16px;            /* [G] */
+  --lg-radius-row: 10px;             /* [C] sidebar rows are rounded rects, not pills */
+  --lg-radius-rail: 20px;            /* [C] rail is a rounded rect */
+  --lg-radius-pill: 9999px;
+
+  --lg-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --lg-dur: 260ms;
+  --lg-press: 0.98;                  /* scale while a control is pressed (set per feel) */
+  --lg-spot: rgb(255 255 255 / 0.22);     /* Spotlight glow */
+  --lg-spot-rim: rgb(255 255 255 / 0.9);  /* Spotlight rim highlight */
+  --lg-blur: 18px;
+  --lg-frost: blur(var(--lg-blur)) saturate(150%);
+  color-scheme: light;
+}
+
+[data-variant="mono"] {
+  --lg-studio-top: #a7a7a7;          /* [M] backdrop top */
+  --lg-studio: #949494;              /* [G] mid */
+  --lg-studio-bottom: #7e7e7e;       /* [M] bottom-left */
+
+  --lg-window-fill: rgb(168 168 168 / 0.55); /* [M] window/sidebar/main all sample #A8A8A8: glass ~= backdrop */
+  --lg-pane-fill: rgb(255 255 255 / 0.03);
+  --lg-main-fill: rgb(255 255 255 / 0.04);
+  --lg-card-fill: rgb(0 0 0 / 0.035);        /* [M] KPI card #9C9F9F: a hair darker than the pane */
+  --lg-card-edge: rgb(255 255 255 / 0.35);
+  --lg-card-shadow: none;
+
+  --lg-ink: #101010;                 /* [M] */
+  --lg-ink-body: #141414;
+  --lg-ink-muted: #5e5e5e;           /* [C] "All Your Workflows..." subtitle */
+  --lg-ink-faint: #8c8c8c;
+
+  --lg-glass-fill: rgb(255 255 255 / 0.04);
+  --lg-glass-fill-raised: linear-gradient(90deg, rgb(255 255 255 / 0.26), rgb(255 255 255 / 0.36)); /* [M] row 188 -> 199 left-to-right */
+  --lg-glass-rim: rgb(255 255 255 / 0.55);       /* [M] window top rim 174 over 168 */
+  --lg-glass-rim-dim: rgb(255 255 255 / 0.18);
+  --lg-glass-caustic: rgb(255 255 255 / 0.28);
+  --lg-glass-ring: rgb(255 255 255 / 0.12);
+  --lg-glass-drop: 0 26px 60px -14px rgb(0 0 0 / 0.38), 0 2px 6px rgb(0 0 0 / 0.14); /* [M] backdrop darkens 130 -> 108 toward the tray */
+  --lg-glass-raised-drop: 0 10px 16px -8px rgb(0 0 0 / 0.32), 0 1px 1px rgb(0 0 0 / 0.12); /* [M] 168 -> 135 under the selected row */
+  --lg-window-drop: var(--lg-glass-drop);
+
+  --lg-rail: #242426;                /* [M] */
+  --lg-rail-active: #4a4a4d;         /* [C] */
+  --lg-rail-icon: rgb(255 255 255 / 0.85);
+  --lg-tray-fill: rgb(255 255 255 / 0.06);
+
+  --lg-accent: #a9d8c6;              /* [M] mint (only colour in still 1) */
+  --lg-accent-bright: #c4ead9;
+  --lg-accent-ink: #a9d8c6;          /* mint is used as TEXT on a translucent chip in the source */
+  --lg-positive: rgb(255 255 255 / 0.12);
+  --lg-positive-ink: #a9d8c6;
+  --lg-primary: rgb(255 255 255 / 0.3);
+  --lg-primary-ink: #101010;
+  --lg-dot: #2a2a2a;
+  --lg-hairline: rgb(0 0 0 / 0.1);
+  --lg-tile: rgb(255 255 255 / 0.1);
+  --lg-hover: rgb(255 255 255 / 0.1);
+  --lg-count-fill: rgb(255 255 255 / 0.28);
+
+  --lg-font-sans: "Figtree Variable", "Google Sans", "SF Pro Text", -apple-system, system-ui, sans-serif; /* [G] geometric grotesk */
+  --lg-font-num: var(--lg-font-sans);
+  --lg-title-weight: 400;            /* [C] "Dashboard" is regular */
+  --lg-title-size: 40px;             /* [M] ~58 image px x 0.65 */
+  --lg-subtitle-size: 17px;          /* [C] */
+  --lg-kpi-weight: 400;              /* [C] "340" is regular, dark gray */
+  --lg-kpi-color: #3a3a3a;           /* [C] */
+
+  --lg-radius-window: 24px;
+  --lg-radius-pane: 18px;
+  --lg-radius-card: 14px;
+  --lg-radius-row: 12px;
+}
+
+[data-variant="frost"] {
+  --lg-studio-top: #dadada;          /* [M] sheet backdrop ~#D3D3D3-#DBDBDB */
+  --lg-studio: #d3d3d3;
+  --lg-studio-bottom: #cdcdcd;
+
+  --lg-window-fill: rgb(255 255 255 / 0.08);
+  --lg-pane-fill: rgb(255 255 255 / 0.06);
+  --lg-main-fill: rgb(255 255 255 / 0.08);
+  --lg-card-fill: rgb(0 0 0 / 0.025);
+  --lg-card-edge: rgb(255 255 255 / 0.7);
+  --lg-card-shadow: none;
+
+  --lg-ink: #050b17;                 /* [M] still 2 */
+  --lg-ink-body: #050b17;
+  --lg-ink-muted: #4f5462;
+  --lg-ink-faint: #9aa0aa;
+
+  --lg-glass-fill: rgb(0 0 0 / 0.03);            /* [M] clear glass is a hair DARKER than the backdrop (#CECCCD over #D9D9D9) */
+  --lg-glass-fill-raised: linear-gradient(180deg, rgb(255 255 255 / 0.55), rgb(255 255 255 / 0.25));
+  --lg-glass-rim: rgb(255 255 255 / 0.85);       /* [M] #E0DEDF top rim */
+  --lg-glass-rim-dim: rgb(255 255 255 / 0.5);
+  --lg-glass-caustic: rgb(255 255 255 / 0.95);   /* [M] #FBFBFB bottom inner edge on the search field */
+  --lg-glass-ring: rgb(255 255 255 / 0.5);
+  --lg-glass-drop: 0 12px 20px -10px rgb(0 0 0 / 0.28), 0 1px 2px rgb(0 0 0 / 0.1); /* [M] #BEBAB9 under Cancel */
+  --lg-glass-raised-drop: var(--lg-glass-drop);
+  --lg-window-drop: var(--lg-glass-drop);
+
+  --lg-rail: #202020;
+  --lg-rail-active: #3a3a3d;
+  --lg-rail-icon: rgb(255 255 255 / 0.8);
+  --lg-tray-fill: rgb(255 255 255 / 0.2);
+
+  --lg-accent: #7498d2;              /* [M] toggle sphere core */
+  --lg-accent-bright: #7197d3;       /* [M] */
+  --lg-accent-ink: #050b17;          /* [C] "Continue" text is ink on blue glass */
+  --lg-positive: #a9d8c6;
+  --lg-positive-ink: #17593d;
+  --lg-primary: #d2dce5;             /* [M] "Connect Now" raised fill */
+  --lg-primary-ink: #3e4456;         /* [M] toolbar ink */
+  --lg-dot: #3e4456;
+  --lg-hover: rgb(255 255 255 / 0.25);
+  --lg-count-fill: rgb(255 255 255 / 0.4);
+
+  --lg-font-sans: "Figtree Variable", "Google Sans", "SF Pro Text", -apple-system, system-ui, sans-serif;
+  --lg-font-num: var(--lg-font-sans);
+  --lg-title-weight: 600;
+  --lg-title-size: 32px;             /* [G] no page title in stills 2/3 */
+  --lg-subtitle-size: 15px;          /* [G] */
+  --lg-kpi-weight: 400;
+  --lg-kpi-color: var(--lg-ink);
+
+  --lg-radius-card: 22px;            /* [C] "Recommendations" card */
+}
+
+/* ---------- Dark theme (EXTENSION: the reference has no dark mode) ----------
+ * "The same studio at night", tuned on the fieldnote variant: rims and caustics stay (dimmer), panes go charcoal,
+ * the black primary pill inverts to a light pill, lime stays. Set data-theme="dark" on <html> or any ancestor of the
+ * data-variant element (or on the same element). For system preference, set it from matchMedia (see SKILL.md). */
+[data-theme="dark"] [data-variant],
+[data-variant][data-theme="dark"] {
+  --lg-studio-top: #1d1e22;
+  --lg-studio: #141518;
+  --lg-studio-bottom: #0c0d0f;
+  --lg-studio-glow: rgb(255 255 255 / 0.05);
+
+  --lg-window-fill: rgb(30 31 35 / 0.72);
+  --lg-pane-fill: rgb(255 255 255 / 0.035);
+  --lg-main-fill: #17181b;
+  --lg-card-fill: #1e1f23;
+  --lg-card-edge: rgb(255 255 255 / 0.06);
+  --lg-card-shadow: 0 1px 2px rgb(0 0 0 / 0.4), 0 10px 30px -14px rgb(0 0 0 / 0.6);
+
+  --lg-ink: #f3f4f6;
+  --lg-ink-body: #d6d8dd;
+  --lg-ink-muted: #9196a0;
+  --lg-ink-faint: #3b3e45;
+  --lg-kpi-color: var(--lg-ink);
+
+  --lg-glass-fill: rgb(255 255 255 / 0.06);
+  --lg-glass-fill-raised: linear-gradient(180deg, rgb(255 255 255 / 0.14), rgb(255 255 255 / 0.07));
+  --lg-glass-rim: rgb(255 255 255 / 0.2);
+  --lg-glass-rim-dim: rgb(255 255 255 / 0.07);
+  --lg-glass-caustic: rgb(255 255 255 / 0.09);
+  --lg-glass-ring: rgb(255 255 255 / 0.07);
+  --lg-glass-drop: 0 12px 30px -12px rgb(0 0 0 / 0.6), 0 1px 2px rgb(0 0 0 / 0.4);
+  --lg-glass-raised-drop: 0 6px 14px -6px rgb(0 0 0 / 0.65), 0 1px 2px rgb(0 0 0 / 0.4);
+  --lg-window-drop: 0 40px 90px -30px rgb(0 0 0 / 0.85), 0 2px 6px rgb(0 0 0 / 0.4);
+
+  --lg-rail: #0a0a0c;
+  --lg-rail-active: #2c2d31;
+  --lg-rail-icon: rgb(255 255 255 / 0.6);
+  --lg-tray-fill: rgb(255 255 255 / 0.04);
+
+  --lg-positive: #c7dd45;
+  --lg-positive-ink: #1d2108;
+  --lg-dot: #eceef1;
+
+  --lg-hairline: rgb(255 255 255 / 0.08);
+  --lg-tile: rgb(255 255 255 / 0.06);
+  --lg-hover: rgb(255 255 255 / 0.05);
+  --lg-queue-card: #232428;
+  --lg-mark: #f3f4f6;
+  --lg-mark-ink: #111112;
+  --lg-chip-dark: #f3f4f6;
+  --lg-chip-dark-ink: #111112;
+  --lg-count-fill: rgb(255 255 255 / 0.08);
+  --lg-spot: rgb(255 255 255 / 0.07);
+  --lg-spot-rim: rgb(255 255 255 / 0.45);
+  color-scheme: dark;
+}
+
+/* Still 3: cool blue-gray sweep (#CBD5E1 top -> #A2AEBE bottom) [M]. Combine with data-variant="frost". */
+.lg-studio--cool {
+  --lg-studio-top: #cbd5e1;
+  --lg-studio: #b8c3d1;
+  --lg-studio-bottom: #a2aebe;
+  --lg-glass-fill: rgb(255 255 255 / 0.03);
+  --lg-glass-rim: rgb(255 255 255 / 0.45);
+  --lg-ink: #3e4456;
+  --lg-ink-body: #3e4456;
+}
+
+/* ---------- Look & feel presets (EXTENSION; see references/look-and-feel.md) ----------
+ * Set by <FeelProvider feel="..."> (adds data-feel) or by hand. Drives every .lg-transition and press scale. */
+[data-feel="calm"]      { --lg-dur: 320ms; --lg-ease: cubic-bezier(0.22, 1, 0.36, 1); --lg-press: 0.98; }
+[data-feel="crisp"]     { --lg-dur: 160ms; --lg-ease: cubic-bezier(0.2, 0, 0, 1);     --lg-press: 0.97; }
+[data-feel="tactile"]   { --lg-dur: 280ms; --lg-ease: cubic-bezier(0.22, 1, 0.36, 1); --lg-press: 0.96; }
+[data-feel="cinematic"] { --lg-dur: 600ms; --lg-ease: cubic-bezier(0.16, 1, 0.3, 1);  --lg-press: 0.98; }
+[data-feel="playful"]   { --lg-dur: 420ms; --lg-ease: cubic-bezier(0.34, 1.56, 0.64, 1); --lg-press: 0.94; }
+[data-feel="still"]     { --lg-dur: 0ms; --lg-press: 1; }
+
+/* ---------- Fallbacks (do not change the default rendering) ---------- */
+/* Selectors include [data-variant] because each variant block re-declares the material variables. */
+@media (prefers-reduced-transparency: reduce) {
+  :root, [data-variant] { --lg-frost: none; }
+}
+:root[data-transparency="reduced"],
+:root[data-transparency="reduced"] [data-variant] { --lg-frost: none; }
+@media (prefers-reduced-motion: reduce) {
+  :root, [data-variant] { --lg-dur: 0ms; }
+}
+
+@layer base {
+  body, [data-variant] {
+    font-family: var(--lg-font-sans);
+    color: var(--lg-ink-body);
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+  :where(a, button, input, [role="switch"], [tabindex]):focus-visible {
+    outline: 2px solid var(--lg-ink);
+    outline-offset: 2px;
+  }
+}
+
+@layer components {
+  /* ===== Studio sweep: seamless, top-lit, no photo. Every reference sits on one. ===== */
+  .lg-studio {
+    background:
+      radial-gradient(80% 45% at 50% 0%, var(--lg-studio-glow), transparent 70%),
+      linear-gradient(180deg, var(--lg-studio-top) 0%, var(--lg-studio) 55%, var(--lg-studio-bottom) 100%);
+    min-height: 100dvh;
+  }
+
+  /* ===== Lens glass: the core material =====
+   * Measured structure (stills): fill ~= backdrop tone; 1px bright TOP rim; dimmer side rims;
+   * bright INNER BOTTOM edge (caustic); a second contour a few px inside the rim (thickness);
+   * soft drop shadow underneath. Blur is real but barely visible because the studio is plain. */
+  .lg-glass {
+    position: relative;
+    background: var(--lg-glass-fill);
+    -webkit-backdrop-filter: var(--lg-frost);
+    backdrop-filter: var(--lg-frost);
+    border: 1px solid var(--lg-glass-rim-dim);
+    border-top-color: var(--lg-glass-rim);
+    box-shadow:
+      inset 0 1px 0 var(--lg-glass-rim),
+      inset 0 -1.5px 0 var(--lg-glass-caustic),
+      var(--lg-glass-drop);
+  }
+  /* Thickness: inner double contour. Add .lg-thick to any .lg-glass* element. */
+  .lg-thick::before {
+    content: "";
+    position: absolute;
+    inset: 3px;
+    border-radius: inherit;
+    border: 1px solid var(--lg-glass-ring);
+    border-bottom-color: transparent;
+    pointer-events: none;
+  }
+
+  /* Raised: selected sidebar row, "Cancel", "Connect Now", "Today" chip. Lighter sheen + tight shadow. */
+  .lg-raised {
+    position: relative;
+    background: var(--lg-glass-fill-raised);
+    border: 1px solid var(--lg-glass-rim-dim);
+    border-top-color: var(--lg-glass-rim);
+    box-shadow:
+      inset 0 1px 0 var(--lg-glass-rim),
+      inset 0 -1px 0 var(--lg-glass-caustic),
+      var(--lg-glass-raised-drop);
+  }
+
+  /* Recessed: search field. Inner top shadow + very bright bottom inner edge [M]. */
+  .lg-recessed {
+    position: relative;
+    background: var(--lg-glass-fill);
+    border: 1px solid var(--lg-glass-rim-dim);
+    border-top-color: var(--lg-glass-rim);
+    box-shadow:
+      inset 0 10px 14px -10px rgb(0 0 0 / 0.22),
+      inset 0 -2px 0 var(--lg-glass-caustic),
+      0 8px 14px -10px rgb(0 0 0 / 0.25);
+  }
+
+  /* Blue lens glass ("Continue", selected segment). [M] #7E97B6 body, lighter mid band,
+   * #9FB0CA lower rim, darker #8591A6 bottom edge, light #BCCDE0 top rim. */
+  .lg-tint {
+    position: relative;
+    background:
+      radial-gradient(120% 60% at 50% 115%, rgb(196 209 226 / 0.65), transparent 60%),
+      linear-gradient(180deg, #8ea4c1 0%, #7e97b6 30%, #8aa2bd 55%, #7b97bc 80%, #8d9fb9 100%);
+    border: 1px solid rgb(196 209 226 / 0.9);
+    border-bottom-color: rgb(110 125 150 / 0.7);
+    box-shadow:
+      inset 0 1px 0 rgb(220 230 242 / 0.9),
+      inset 0 -2px 0 rgb(196 209 226 / 0.8),
+      inset 0 -6px 10px -6px rgb(40 60 100 / 0.35),
+      0 10px 18px -10px rgb(40 60 100 / 0.45);
+    color: var(--lg-ink);
+  }
+  .lg-tint-soft {
+    background: linear-gradient(180deg, rgb(181 193 209 / 0.95), rgb(186 198 214 / 0.9)); /* [M] #B5C1D1 "Today" */
+    box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.6), inset 0 -1px 0 rgb(255 255 255 / 0.5);
+  }
+
+  /* ===== Shell pieces ===== */
+  .lg-window {
+    position: relative;
+    background: var(--lg-window-fill);
+    -webkit-backdrop-filter: var(--lg-frost);
+    backdrop-filter: var(--lg-frost);
+    border: 1px solid var(--lg-glass-rim-dim);
+    border-top-color: var(--lg-glass-rim);
+    border-radius: var(--lg-radius-window);
+    box-shadow:
+      inset 0 1px 0 var(--lg-glass-rim),
+      inset 0 -1.5px 0 var(--lg-glass-caustic),
+      var(--lg-window-drop);
+  }
+  .lg-pane {
+    position: relative;
+    background: var(--lg-pane-fill);
+    border: 1px solid var(--lg-glass-rim-dim);
+    border-top-color: var(--lg-glass-rim);
+    border-radius: var(--lg-radius-pane);
+    box-shadow: inset 0 1px 0 var(--lg-glass-rim), 0 1px 2px rgb(0 0 0 / 0.04);
+  }
+  .lg-main {
+    position: relative;
+    background: var(--lg-main-fill);
+    border: 1px solid var(--lg-glass-rim-dim);
+    border-top-color: var(--lg-glass-rim);
+    border-radius: var(--lg-radius-pane);
+    box-shadow: inset 0 1px 0 var(--lg-glass-rim);
+  }
+  .lg-card {
+    position: relative;
+    background: var(--lg-card-fill);
+    border: 1px solid var(--lg-card-edge);
+    border-radius: var(--lg-radius-card);
+    box-shadow: var(--lg-card-shadow);
+  }
+  [data-variant="mono"] .lg-card,
+  [data-variant="frost"] .lg-card {
+    border-top-color: var(--lg-glass-rim);
+    border-left-color: var(--lg-glass-rim);
+    box-shadow: inset 0 1px 0 var(--lg-glass-rim), inset 0 -1px 0 var(--lg-glass-caustic);
+  }
+
+  /* Rail tray: the dark rail always sits inside a ring of glass (~10px) [M]. */
+  .lg-tray {
+    position: relative;
+    padding: 9px;
+    background: var(--lg-tray-fill);
+    border: 1px solid var(--lg-glass-rim-dim);
+    border-top-color: var(--lg-glass-rim);
+    border-radius: calc(var(--lg-radius-rail) + 9px);
+    box-shadow:
+      inset 0 1px 0 var(--lg-glass-rim),
+      inset -2px 0 0 var(--lg-glass-caustic),
+      var(--lg-glass-drop);
+  }
+  .lg-rail {
+    background: linear-gradient(180deg, color-mix(in srgb, var(--lg-rail) 92%, white) 0%, var(--lg-rail) 12%, var(--lg-rail) 100%);
+    border: 1px solid rgb(255 255 255 / 0.06);
+    border-radius: var(--lg-radius-rail);
+    box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.14), inset 0 -1px 0 rgb(0 0 0 / 0.4), 0 2px 6px rgb(0 0 0 / 0.25);
+    color: var(--lg-rail-icon);
+  }
+  .lg-rail-slot-active {
+    background: linear-gradient(180deg, color-mix(in srgb, var(--lg-rail-active) 80%, white), var(--lg-rail-active));
+    box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.22), 0 2px 4px rgb(0 0 0 / 0.35);
+    color: #fff;
+  }
+
+  /* Solid black pill (video only): subtle top sheen, raised. */
+  .lg-black {
+    background: linear-gradient(180deg, #2b2b2d 0%, #111112 45%, #0b0b0c 100%);
+    color: #fff;
+    border: 1px solid rgb(0 0 0 / 0.6);
+    box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.18), 0 6px 12px -6px rgb(0 0 0 / 0.45);
+  }
+
+  /* Dark theme: the black primary inverts to a light raised pill (keeps "one high-contrast primary"). */
+  [data-theme="dark"] .lg-black {
+    background: linear-gradient(180deg, #ffffff 0%, #eceef1 60%, #dfe1e5 100%);
+    color: #111112;
+    border-color: rgb(255 255 255 / 0.7);
+    box-shadow: inset 0 1px 0 #ffffff, 0 6px 14px -6px rgb(0 0 0 / 0.7);
+  }
+
+  /* Dotted-outline pill ("See Report ->", still 1) [C]. */
+  .lg-dashed {
+    background: rgb(255 255 255 / 0.04);
+    border: 1px dashed rgb(255 255 255 / 0.45);
+    box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.18);
+  }
+
+  /* Glossy sphere: toggle thumbs, traffic lights. Use with a --lg-sphere colour. */
+  .lg-sphere {
+    --lg-sphere: #f4f4f5;
+    background:
+      radial-gradient(60% 50% at 40% 28%, rgb(255 255 255 / 0.95), transparent 60%),
+      radial-gradient(100% 100% at 50% 60%, var(--lg-sphere) 55%, color-mix(in srgb, var(--lg-sphere) 70%, black) 100%);
+    border-radius: 9999px;
+    box-shadow:
+      inset 0 -2px 3px color-mix(in srgb, var(--lg-sphere) 60%, black),
+      0 4px 8px -2px rgb(0 0 0 / 0.35),
+      0 1px 1px rgb(0 0 0 / 0.2);
+  }
+
+  /* Count badge: small circle, lighter glass (still 1) or plain (video). */
+  .lg-count {
+    display: inline-grid; place-items: center;
+    min-width: 1.375rem; height: 1.375rem; padding: 0 0.375rem;
+    border-radius: 9999px;
+    background: var(--lg-count-fill);
+    color: var(--lg-ink-muted);
+    font-size: 0.6875rem; font-variant-numeric: tabular-nums;
+  }
+
+  /* Selection ring (video "Needs you" card): lime ring + soft glow. Decoration, not keyboard focus. */
+  .lg-selected-ring {
+    box-shadow: 0 0 0 2px var(--lg-accent), 0 0 0 6px color-mix(in srgb, var(--lg-accent) 25%, transparent), var(--lg-card-shadow);
+  }
+
+  /* Depth of field (still 1 product shot): blur elements "far" from the camera. Marketing frames only. */
+  .lg-dof-far { filter: blur(1.6px); }
+
+  /* Type roles that vary by variant (use instead of inline weight hacks). */
+  .lg-title { font-size: var(--lg-title-size); font-weight: var(--lg-title-weight); letter-spacing: -0.02em; line-height: 1.15; color: var(--lg-ink); }
+  .lg-subtitle { font-size: var(--lg-subtitle-size); color: var(--lg-ink-muted); }
+  .lg-kpi { font-weight: var(--lg-kpi-weight); color: var(--lg-kpi-color); letter-spacing: -0.045em; line-height: 0.9; font-variant-numeric: tabular-nums; }
+
+  .lg-transition {
+    transition-property: background, color, box-shadow, transform, opacity, border-color;
+    transition-duration: var(--lg-dur);
+    transition-timing-function: var(--lg-ease);
+  }
+}
+
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  :root, [data-variant] { --lg-frost: none; }
+}
+@media (forced-colors: active) {
+  .lg-glass, .lg-raised, .lg-recessed, .lg-tint, .lg-window, .lg-pane, .lg-main, .lg-card, .lg-tray {
+    background: Canvas; color: CanvasText; border: 1px solid CanvasText; box-shadow: none;
+    -webkit-backdrop-filter: none; backdrop-filter: none;
+  }
+}

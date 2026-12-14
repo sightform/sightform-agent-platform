@@ -1,0 +1,97 @@
+import type { Approval, Run, Step } from "@/domain/types";
+
+export interface RunView {
+  agentName: string;
+  run: {
+    id: string;
+    agentId: string;
+    status: Run["status"];
+    trigger: string;
+    input: string;
+    output: string | null;
+    costUsd: number;
+    tokensIn: number;
+    tokensOut: number;
+    traceId: string;
+    error: string | null;
+    startedAt: string;
+    endedAt: string | null;
+  };
+  steps: Array<{
+    id: string;
+    idx: number;
+    kind: Step["kind"];
+    text?: string;
+    message?: string;
+    tokensIn?: number;
+    tokensOut?: number;
+    costUsd?: number;
+    ms?: number;
+    model?: string;
+    tool?: string;
+    approvalId?: string;
+    detail?: string;
+  }>;
+  pendingApproval: {
+    id: string;
+    tool: string;
+    reason: string;
+    args: string;
+  } | null;
+}
+
+export function toRunView(run: Run, steps: Step[], agentName: string, approvals: Approval[] = []): RunView {
+  const pending = approvals.find((item) => item.status === "pending") ?? null;
+  return {
+    agentName,
+    run: {
+      id: run.id,
+      agentId: run.agentId,
+      status: run.status,
+      trigger: run.trigger,
+      input: run.input,
+      output: run.output ?? null,
+      costUsd: run.costUsd,
+      tokensIn: run.tokensIn,
+      tokensOut: run.tokensOut,
+      traceId: run.traceId,
+      error: run.error ?? null,
+      startedAt: run.startedAt.toISOString(),
+      endedAt: run.endedAt ? run.endedAt.toISOString() : null,
+    },
+    pendingApproval: pending
+      ? { id: pending.id, tool: pending.tool, reason: pending.reason, args: JSON.stringify(pending.args) }
+      : null,
+    steps: steps.map((step) => {
+      if (step.kind === "llm") {
+        return {
+          id: step.id,
+          idx: step.idx,
+          kind: step.kind,
+          text: step.text,
+          tokensIn: step.tokensIn,
+          tokensOut: step.tokensOut,
+          costUsd: step.costUsd,
+          ms: step.ms,
+          model: `${step.model.provider}/${step.model.model}`,
+        };
+      }
+      if (step.kind === "error") {
+        return { id: step.id, idx: step.idx, kind: step.kind, message: step.message, ms: step.ms };
+      }
+      if (step.kind === "tool") {
+        const detail = step.call.error ?? (step.call.result === undefined ? "" : JSON.stringify(step.call.result));
+        return { id: step.id, idx: step.idx, kind: step.kind, tool: step.call.tool, ms: step.call.ms, detail };
+      }
+      const approval = approvals.find((item) => item.id === step.approvalId);
+      return {
+        id: step.id,
+        idx: step.idx,
+        kind: step.kind,
+        approvalId: step.approvalId,
+        tool: approval?.tool,
+        detail: approval ? `${approval.reason} · ${approval.status}` : undefined,
+      };
+    }),
+  };
+}

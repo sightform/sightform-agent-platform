@@ -1,0 +1,207 @@
+export type ID = string;
+export type Role = "owner" | "builder" | "approver" | "viewer";
+
+export interface Org {
+  name: string;
+  dailyCapUsd: number;
+  defaultRunCapUsd: number;
+  traceRetentionDays: number;
+  paused: boolean;
+}
+
+export interface User {
+  id: ID;
+  email: string;
+  role: Role;
+  createdAt: Date;
+}
+
+export interface Session {
+  userId: ID;
+  email: string;
+  role: Role;
+}
+
+export type ModelRef = { provider: string; model: string };
+export type SecretRef = { key: string };
+
+export type ToolGrant = { connectorId: ID; tool: string };
+
+export interface ConnectorTool {
+  name: string;
+  description: string;
+  readOnlyHint?: boolean;
+  destructiveHint?: boolean;
+}
+
+export interface Connector {
+  id: ID;
+  name: string;
+  url: string;
+  authSecret?: SecretRef;
+  tools: ConnectorTool[];
+  status: "ok" | "unreachable" | "auth_failed";
+  lastSyncAt?: Date;
+}
+
+export interface Approval {
+  id: ID;
+  runId: ID;
+  stepId: ID;
+  connectorId: ID;
+  tool: string;
+  args: unknown;
+  reason: string;
+  status: "pending" | "approved" | "rejected" | "expired";
+  decidedBy?: ID;
+  decidedAt?: Date;
+  comment?: string;
+  createdAt: Date;
+  expiresAt: Date;
+}
+
+export type Trigger =
+  | { kind: "manual" }
+  | { kind: "schedule"; cron: string; tz: string; input?: string }
+  | { kind: "webhook"; secretRef: SecretRef; replayWindowSec: number };
+
+export type ApprovalPolicy = {
+  default: "auto-reads" | "approve-all";
+  overrides: Record<string, "auto" | "approve" | "deny">;
+  expiresAfterHours: number;
+};
+
+export type AgentStatus = "draft" | "active" | "paused";
+
+export interface AgentLimits {
+  maxSteps: number;
+  maxUsdPerRun: number;
+  maxUsdPerDay: number;
+}
+
+export interface Agent {
+  id: ID;
+  name: string;
+  description: string;
+  instructions: string;
+  model: ModelRef;
+  tools: ToolGrant[];
+  triggers: Trigger[];
+  approval: ApprovalPolicy;
+  limits: AgentLimits;
+  status: AgentStatus;
+  version: number;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export type RunTrigger = "manual" | "schedule" | "webhook";
+
+export type RunStatus =
+  | "queued"
+  | "running"
+  | "waiting_approval"
+  | "succeeded"
+  | "failed"
+  | "cancelled"
+  | "budget_exceeded";
+
+export interface Run {
+  id: ID;
+  agentId: ID;
+  agentVersion: number;
+  trigger: RunTrigger;
+  input: string;
+  output?: string;
+  status: RunStatus;
+  startedAt: Date;
+  endedAt?: Date;
+  costUsd: number;
+  tokensIn: number;
+  tokensOut: number;
+  traceId: string;
+  error?: string;
+}
+
+export interface ToolCall {
+  connectorId: ID;
+  tool: string;
+  args: unknown;
+  result?: unknown;
+  error?: string;
+  ms: number;
+  idempotencyKey: string;
+}
+
+export type Step =
+  | {
+      id: ID;
+      runId: ID;
+      idx: number;
+      kind: "llm";
+      model: ModelRef;
+      tokensIn: number;
+      tokensOut: number;
+      costUsd: number;
+      text: string;
+      ms: number;
+      startedAt: Date;
+      endedAt: Date;
+    }
+  | {
+      id: ID;
+      runId: ID;
+      idx: number;
+      kind: "tool";
+      call: ToolCall;
+      startedAt: Date;
+      endedAt: Date;
+    }
+  | {
+      id: ID;
+      runId: ID;
+      idx: number;
+      kind: "approval";
+      approvalId: ID;
+      startedAt: Date;
+      endedAt: Date;
+    }
+  | {
+      id: ID;
+      runId: ID;
+      idx: number;
+      kind: "error";
+      message: string;
+      ms: number;
+      startedAt: Date;
+      endedAt: Date;
+    };
+
+type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never;
+export type StepDraft = DistributiveOmit<Step, "id" | "runId" | "idx">;
+
+export const DEFAULT_APPROVAL: ApprovalPolicy = {
+  default: "auto-reads",
+  overrides: {},
+  expiresAfterHours: 24,
+};
+
+export const DEFAULT_MAX_STEPS = 8;
+
+export const WRITE_ROLES: Role[] = ["owner", "builder"];
+
+export function canWrite(role: Role): boolean {
+  return role === "owner" || role === "builder";
+}
+
+export function canApprove(role: Role): boolean {
+  return role === "owner" || role === "approver";
+}
+
+export const PAUSE_ALL_MESSAGE = "All runs are paused.";
+export const APPROVAL_TIMEOUT_MESSAGE = "Approval timed out and was denied.";
+export const APPROVAL_REJECTED_MESSAGE = "Rejected.";
+
+export function isTerminal(status: RunStatus): boolean {
+  return status === "succeeded" || status === "failed" || status === "cancelled" || status === "budget_exceeded";
+}

@@ -1,0 +1,45 @@
+import { defineConfig, devices } from "@playwright/test";
+
+const port = 3100;
+const externalBase = process.env.E2E_BASE_URL;
+
+export default defineConfig({
+  testDir: "./e2e",
+  timeout: 90_000,
+  fullyParallel: false,
+  workers: 1,
+  use: {
+    baseURL: externalBase || `http://127.0.0.1:${port}`,
+    colorScheme: "light",
+    trace: "retain-on-failure",
+  },
+  webServer: externalBase
+    ? undefined
+    : {
+        command: `rm -rf .data/e2e && pnpm exec next start --hostname 127.0.0.1 --port ${port}`,
+        url: `http://127.0.0.1:${port}/login`,
+        timeout: 120_000,
+        reuseExistingServer: false,
+        env: {
+          PORT: String(port),
+          DATABASE_URL: "pglite:.data/e2e",
+          MODEL_PROVIDER: "mock",
+          MODEL_NAME: "mock-small",
+          RUN_ENGINE: "inline",
+          AUTH_SECRET: "e2e-secret-must-be-long",
+          SEED_OWNER_EMAIL: "owner@sightform.local",
+          SEED_OWNER_PASSWORD: "owner-dev-password",
+          MOCK_CONNECTOR_SECRET: "mock-secret-not-real",
+          APPROVAL_TIMEOUT_MS: "20000",
+          WEBHOOK_SIGNING_SECRET: "webhook-secret-not-real",
+          SEED_JOB_HUNT: "1",
+          MOCK_MODEL_DELAY_MS: "600",
+          OTEL_LOG_SPANS: "0",
+          OTEL_SDK_DISABLED: "0",
+        },
+      },
+  projects: [
+    { name: "chromium", use: { ...devices["Desktop Chrome"] } },
+    { name: "webkit", use: { ...devices["Desktop Safari"] } },
+  ],
+});

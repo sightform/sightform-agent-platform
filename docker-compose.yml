@@ -1,0 +1,104 @@
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: sightform
+      POSTGRES_PASSWORD: sightform
+      POSTGRES_DB: sightform
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./docker/postgres-init.sql:/docker-entrypoint-initdb.d/02-inngest.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U sightform -d sightform"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  inngest:
+    image: inngest/inngest:v1.56.0
+    command: ["inngest", "start", "-u", "http://web:3000/api/inngest", "--poll-interval", "10"]
+    ports:
+      - "8288:8288"
+      - "8289:8289"
+    environment:
+      INNGEST_EVENT_KEY: ${INNGEST_EVENT_KEY:-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa}
+      INNGEST_SIGNING_KEY: ${INNGEST_SIGNING_KEY:-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb}
+      INNGEST_POSTGRES_URI: postgres://sightform:sightform@postgres:5432/inngest
+      INNGEST_REDIS_URI: redis://redis:6379
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  web:
+    build: .
+    ports:
+      - "3000:3000"
+    environment:
+      PORT: "3000"
+      HOSTNAME: 0.0.0.0
+      NODE_ENV: production
+      APP_URL: http://localhost:3000
+      DATABASE_URL: postgres://sightform:sightform@postgres:5432/sightform
+      AUTH_SECRET: dev-only-change-me-please-32
+      SEED_OWNER_EMAIL: owner@sightform.local
+      SEED_OWNER_PASSWORD: owner-dev-password
+      SEED_ORG_NAME: Sightform
+      SEED_DAILY_CAP_USD: "25"
+      SEED_DEFAULT_RUN_CAP_USD: "1"
+      SEED_TRACE_RETENTION_DAYS: "14"
+      SEED_JOB_HUNT: "1"
+      MODEL_PROVIDER: mock
+      MODEL_NAME: mock-small
+      MODEL_BASE_URL: https://api.openai.com/v1
+      MODEL_API_KEY: ""
+      MOCK_CONNECTOR_SECRET: ${MOCK_CONNECTOR_SECRET:-mock-secret-not-real}
+      WEBHOOK_SIGNING_SECRET: ${WEBHOOK_SIGNING_SECRET:-webhook-secret-not-real}
+      SECRET_STORE: env
+      RUN_ENGINE: inngest
+      INNGEST_EVENT_KEY: ${INNGEST_EVENT_KEY:-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa}
+      INNGEST_SIGNING_KEY: ${INNGEST_SIGNING_KEY:-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb}
+      INNGEST_DEV: "0"
+      INNGEST_BASE_URL: http://inngest:8288
+      INNGEST_SERVE_HOST: http://web:3000
+      OTEL_SERVICE_NAME: sightform-web
+      OTEL_LOG_SPANS: "1"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      inngest:
+        condition: service_started
+
+  # Optional dev server. Host ports stay off 8288/8289 so it can run beside production Inngest.
+  inngest-dev:
+    profiles: ["dev"]
+    image: inngest/inngest:v1.56.0
+    command: ["inngest", "dev", "-u", "http://web:3000/api/inngest"]
+    ports:
+      - "8298:8288"
+      - "8299:8289"
+
+  otel-collector:
+    profiles: ["otel"]
+    image: otel/opentelemetry-collector:0.114.0
+    command: ["--config=/etc/otelcol/config.yaml"]
+    volumes:
+      - ./docker/otel-collector.yaml:/etc/otelcol/config.yaml:ro
+    ports:
+      - "4318:4318"
+
+volumes:
+  postgres_data:

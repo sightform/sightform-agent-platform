@@ -1,0 +1,318 @@
+import { createHmac } from "node:crypto";
+import { mkdirSync } from "node:fs";
+import { expect, type Page, test } from "@playwright/test";
+
+const artifactsDir = process.env.E2E_ARTIFACTS_DIR || "/opt/cursor/artifacts";
+const baseURL = process.env.E2E_BASE_URL || "http://127.0.0.1:3100";
+
+mkdirSync(artifactsDir, { recursive: true });
+mkdirSync("/tmp/sf-video", { recursive: true });
+
+test.describe.configure({ mode: "serial" });
+
+function named(label: string, browserName: string): string {
+  return `${label} ${browserName} ${Date.now().toString(36)}`;
+}
+
+async function viaRail(page: Page, name: "Agents" | "Runs" | "Approvals" | "Settings") {
+  await page.getByRole("link", { name, exact: true }).click();
+  await expect(page.getByRole("heading", { name, exact: true })).toBeVisible();
+}
+
+test("login, use the rail, create an agent, run it, and sign out", async ({ page, browserName }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/login");
+  await page.getByLabel("Email").fill("owner@sightform.local");
+  await page.getByLabel("Password").fill("owner-dev-password");
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await expect(page.getByRole("heading", { name: "Agents", exact: true })).toBeVisible();
+
+  await viaRail(page, "Runs");
+  await viaRail(page, "Settings");
+  if (browserName === "chromium") {
+    await page.screenshot({ path: `${artifactsDir}/settings-1440.png`, fullPage: true });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.screenshot({ path: `${artifactsDir}/settings-390.png`, fullPage: true });
+    await page.setViewportSize({ width: 1440, height: 900 });
+  }
+  await viaRail(page, "Agents");
+
+  if (browserName === "chromium") {
+    await page.screenshot({ path: `${artifactsDir}/agents-1440.png`, fullPage: true });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.screenshot({ path: `${artifactsDir}/agents-390.png`, fullPage: true });
+    await page.setViewportSize({ width: 1440, height: 900 });
+  }
+
+  const health = await page.request.get("/api/health");
+  expect(health.ok()).toBeTruthy();
+  const body = (await health.json()) as { traceId: string };
+  expect(body.traceId).toMatch(/[1-9a-f]/i);
+  const registered = await page.request.get("/api/health/inngest");
+  expect(registered.ok()).toBeTruthy();
+  const registration = (await registered.json()) as { engine: string; registeredUrls?: string[] };
+  if (registration.engine === "inngest") {
+    expect(registration.registeredUrls).toContain("http://web:3000/api/inngest");
+  }
+
+  await page.getByRole("link", { name: "New agent" }).first().click();
+  const invoiceName = named("Invoice chaser", browserName);
+  await page.getByLabel("Name").fill(invoiceName);
+  await page.getByLabel("Instructions").fill("Summarize the task in one sentence. Do not call tools.");
+  await page.getByLabel("Model").selectOption({ index: 0 });
+  await page.getByRole("button", { name: "Create agent" }).click();
+  await expect(page.getByRole("heading", { name: invoiceName })).toBeVisible();
+  await page.getByRole("button", { name: "Run" }).click();
+  await expect(page.getByRole("listitem").getByText("Draft ready")).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByText("120 in").first()).toBeVisible();
+  await expect(page.getByText("$0.0013").first()).toBeVisible();
+
+  if (browserName === "chromium") {
+    await page.screenshot({ path: `${artifactsDir}/run-1440.png`, fullPage: true });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.screenshot({ path: `${artifactsDir}/run-390.png`, fullPage: true });
+    await page.setViewportSize({ width: 1440, height: 900 });
+  }
+
+  await page.getByRole("button", { name: /Account/ }).click();
+  await expect(page.getByText("owner@sightform.local")).toBeVisible();
+  await expect(page.getByText("owner", { exact: true })).toBeVisible();
+  await page.getByRole("menuitem", { name: "Sign out" }).click();
+  await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible();
+});
+
+test("record create and run", async ({ browser, browserName }) => {
+  test.skip(browserName !== "chromium", "one recording");
+  const context = await browser.newContext({
+    baseURL,
+    viewport: { width: 1440, height: 900 },
+    colorScheme: "light",
+    recordVideo: { dir: "/tmp/sf-video", size: { width: 1440, height: 900 } },
+  });
+  const page = await context.newPage();
+  await page.goto("/login");
+  await page.getByLabel("Email").fill("owner@sightform.local");
+  await page.getByLabel("Password").fill("owner-dev-password");
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await page.getByRole("link", { name: "New agent" }).first().click();
+  await page.getByLabel("Name").fill(named("Recorded agent", "chromium"));
+  await page.getByLabel("Instructions").fill("Reply with a short status.");
+  await page.getByLabel("Model").selectOption({ index: 0 });
+  await page.getByRole("button", { name: "Create agent" }).click();
+  await page.getByRole("button", { name: "Run" }).click();
+  await expect(page.getByRole("listitem").getByText("Draft ready")).toBeVisible({ timeout: 20_000 });
+  const video = page.video();
+  await context.close();
+  await video?.saveAs(`${artifactsDir}/create-and-run.webm`);
+});
+
+test("a granted tool runs, an ungranted tool is denied, and send waits for approval", async ({ page, browserName }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/login");
+  await page.getByLabel("Email").fill("owner@sightform.local");
+  await page.getByLabel("Password").fill("owner-dev-password");
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await viaRail(page, "Agents");
+  await page.getByRole("link", { name: "New agent" }).first().click();
+  const noteName = named("Note runner", browserName);
+  await page.getByLabel("Name").fill(noteName);
+  await page.getByLabel("Instructions").fill("Use the granted tools, then write the status.");
+  await page.getByRole("checkbox", { name: "lookup_note" }).check();
+  await page.getByRole("checkbox", { name: "send_note" }).check();
+  await page.getByRole("button", { name: "Create agent" }).click();
+  await expect(page.getByRole("heading", { name: noteName })).toBeVisible();
+  await page.getByRole("button", { name: "Run" }).click();
+  await expect(page.getByText("Mock note")).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByText("Not granted")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Approve" })).toBeVisible();
+
+  if (browserName === "chromium") {
+    await page.screenshot({ path: `${artifactsDir}/approval-1440.png`, fullPage: true });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.screenshot({ path: `${artifactsDir}/approval-390.png`, fullPage: true });
+    await page.setViewportSize({ width: 1440, height: 900 });
+  }
+
+  await page.getByRole("button", { name: "Approve" }).click();
+  await expect(page.getByText('"sent":true')).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByRole("listitem").getByText("Draft ready")).toBeVisible({ timeout: 20_000 });
+});
+
+async function signIn(page: Page) {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto("/login");
+  await page.getByLabel("Email").fill("owner@sightform.local");
+  await page.getByLabel("Password").fill("owner-dev-password");
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await expect(page.getByRole("heading", { name: "Agents", exact: true })).toBeVisible();
+}
+
+async function startGrantedSend(page: Page, name: string) {
+  await page.getByRole("link", { name: "New agent" }).first().click();
+  await page.getByLabel("Name").fill(name);
+  await page.getByLabel("Instructions").fill("Use the granted send tool.");
+  await page.getByRole("checkbox", { name: "send_note" }).check();
+  await page.getByRole("button", { name: "Create agent" }).click();
+  await expect(page.getByRole("heading", { name })).toBeVisible();
+  await page.getByRole("button", { name: "Run" }).click();
+  await expect(page.getByRole("button", { name: "Approve" })).toBeVisible({ timeout: 20_000 });
+}
+
+test("the inbox shows a waiting approval and continues after approve", async ({ page, browserName }) => {
+  await signIn(page);
+  const inboxName = named("Inbox", browserName);
+  await startGrantedSend(page, inboxName);
+  await viaRail(page, "Approvals");
+  const card = page.locator("article").filter({ hasText: `${inboxName} wants to call send_note` });
+  await expect(card).toBeVisible();
+  await expect(card.getByText("ops@example.com")).toBeVisible();
+
+  if (browserName === "chromium") {
+    await page.screenshot({ path: `${artifactsDir}/inbox-1440.png`, fullPage: true });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.screenshot({ path: `${artifactsDir}/inbox-390.png`, fullPage: true });
+    await page.setViewportSize({ width: 1440, height: 900 });
+  }
+
+  await card.getByRole("button", { name: "Approve" }).click();
+  await expect(page.getByText(`${inboxName} · send_note · approved`)).toBeVisible();
+  await page.locator("article").filter({ hasText: inboxName }).getByRole("link", { name: "Open run" }).click();
+  await expect(page.getByText('"sent":true')).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByRole("listitem").getByText("Draft ready")).toBeVisible({ timeout: 20_000 });
+});
+
+test("reject denies the run", async ({ page, browserName }) => {
+  await signIn(page);
+  await startGrantedSend(page, named("Reject", browserName));
+  await page.getByRole("button", { name: "Reject" }).click();
+  await expect(page.getByRole("listitem").getByText("Rejected.")).toBeVisible({ timeout: 20_000 });
+});
+
+test("an approval that nobody answers is denied", async ({ page, browserName }) => {
+  test.setTimeout(90_000);
+  await signIn(page);
+  await startGrantedSend(page, named("Timeout", browserName));
+  await expect(page.getByRole("listitem").getByText("Approval timed out and was denied.")).toBeVisible({ timeout: 45_000 });
+});
+
+test("a schedule fires once and a signed webhook starts a run", async ({ page, browserName }) => {
+  const scoutName = named("Scout", browserName);
+  const hookName = named("Hook", browserName);
+  try {
+    await signIn(page);
+    await page.getByRole("link", { name: "New agent" }).first().click();
+    await page.getByLabel("Name").fill(scoutName);
+    await page.getByLabel("Instructions").fill("Look overnight.");
+    await page.getByLabel("Trigger").selectOption("schedule");
+    await page.getByLabel("Cron").fill("* * * * *");
+    await page.getByLabel("Timezone").fill("UTC");
+    await page.getByLabel("Schedule input").fill("Morning sweep.");
+    if (browserName === "chromium") {
+      await page.screenshot({ path: `${artifactsDir}/triggers-1440.png`, fullPage: true });
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.screenshot({ path: `${artifactsDir}/triggers-390.png`, fullPage: true });
+      await page.setViewportSize({ width: 1440, height: 900 });
+    }
+    await page.getByRole("button", { name: "Create agent" }).click();
+    await expect(page.getByRole("heading", { name: scoutName })).toBeVisible();
+    await expect(page.getByText("* * * * * · UTC")).toBeVisible();
+    const tick = await page.request.post("/api/schedules/tick");
+    expect(tick.ok()).toBeTruthy();
+    await page.reload();
+    await expect(page.getByRole("link", { name: /queued|running|succeeded/ }).first()).toBeVisible({ timeout: 20_000 });
+
+    await page.goto("/agents");
+    await page.getByRole("link", { name: "New agent" }).first().click();
+    await page.getByLabel("Name").fill(hookName);
+    await page.getByLabel("Instructions").fill("Read the hook.");
+    await page.getByLabel("Trigger").selectOption("webhook");
+    await page.getByRole("button", { name: "Create agent" }).click();
+    await expect(page.getByText(/POST \/api\/hooks\//)).toBeVisible();
+    const hookPath = (await page.getByText(/POST \/api\/hooks\//).textContent())?.replace("POST ", "") ?? "";
+    const body = "New posting";
+    const timestamp = String(Math.floor(Date.now() / 1000));
+    const signature = createHmac("sha256", "webhook-secret-not-real").update(`${timestamp}.${body}`).digest("hex");
+    const hooked = await page.request.post(hookPath, {
+      data: body,
+      headers: { "x-sightform-timestamp": timestamp, "x-sightform-signature": signature, "content-type": "text/plain" },
+    });
+    expect(hooked.ok()).toBeTruthy();
+    const replay = await page.request.post(hookPath, {
+      data: body,
+      headers: { "x-sightform-timestamp": timestamp, "x-sightform-signature": signature, "content-type": "text/plain" },
+    });
+    expect(replay.status()).toBe(409);
+    await page.reload();
+    await expect(page.getByRole("link", { name: /queued|running|succeeded/ }).first()).toBeVisible({ timeout: 20_000 });
+  } finally {
+    await page.goto("/agents");
+    const scout = page.getByRole("link", { name: scoutName });
+    if ((await scout.count()) > 0) {
+      await scout.first().click();
+      await page.getByLabel("Agent name").fill(scoutName);
+      await page.getByRole("button", { name: "Delete" }).click();
+      await expect(page.getByRole("heading", { name: "Agents", exact: true })).toBeVisible();
+    }
+  }
+});
+
+test("the job-hunt agents are installed", async ({ page, browserName }) => {
+  await signIn(page);
+  await expect(page.getByRole("link", { name: "Job scout" }).first()).toBeVisible();
+  await expect(page.getByRole("link", { name: "Resume tailor" }).first()).toBeVisible();
+  await expect(page.getByRole("link", { name: "Outreach drafter" }).first()).toBeVisible();
+  if (browserName === "chromium") {
+    await page.screenshot({ path: `${artifactsDir}/job-hunt-1440.png`, fullPage: true });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.screenshot({ path: `${artifactsDir}/job-hunt-390.png`, fullPage: true });
+    await page.setViewportSize({ width: 1440, height: 900 });
+  }
+});
+
+test("pause and delete an agent", async ({ page, browserName }) => {
+  await signIn(page);
+  await page.getByRole("link", { name: "New agent" }).first().click();
+  const toggleName = named("Toggle", browserName);
+  await page.getByLabel("Name").fill(toggleName);
+  await page.getByLabel("Instructions").fill("Can be paused.");
+  await page.getByRole("button", { name: "Create agent" }).click();
+  await expect(page.getByRole("heading", { name: toggleName })).toBeVisible();
+  if (browserName === "chromium") {
+    await page.screenshot({ path: `${artifactsDir}/agent-1440.png`, fullPage: true });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.screenshot({ path: `${artifactsDir}/agent-390.png`, fullPage: true });
+    await page.setViewportSize({ width: 1440, height: 900 });
+  }
+  await page.getByRole("button", { name: "Pause" }).click();
+  await expect(page.getByRole("button", { name: "Enable" })).toBeVisible();
+  await page.getByRole("button", { name: "Enable" }).click();
+  await expect(page.getByRole("button", { name: "Pause" })).toBeVisible();
+  await page.getByLabel("Agent name").fill(toggleName);
+  await page.getByRole("button", { name: "Delete" }).click();
+  await expect(page.getByRole("heading", { name: "Agents", exact: true })).toBeVisible();
+  await expect(page.getByRole("link", { name: toggleName })).toHaveCount(0);
+});
+
+test("pause-all blocks a new run", async ({ page, browserName }) => {
+  await signIn(page);
+  await viaRail(page, "Settings");
+  await expect(page.getByRole("button", { name: "Pause all" })).toBeVisible();
+  if (browserName === "chromium") {
+    await page.screenshot({ path: `${artifactsDir}/pause-all-1440.png`, fullPage: true });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.screenshot({ path: `${artifactsDir}/pause-all-390.png`, fullPage: true });
+    await page.setViewportSize({ width: 1440, height: 900 });
+  }
+  await page.getByRole("button", { name: "Pause all" }).click();
+  await expect(page.getByText("All runs are paused. New runs will not start.")).toBeVisible();
+  await viaRail(page, "Agents");
+  await page.getByRole("link", { name: "New agent" }).first().click();
+  await page.getByLabel("Name").fill(named("Paused", browserName));
+  await page.getByLabel("Instructions").fill("Do not start.");
+  await page.getByRole("button", { name: "Create agent" }).click();
+  await page.getByRole("button", { name: "Run" }).click();
+  await expect(page.getByText("All runs are paused.")).toBeVisible();
+  await viaRail(page, "Settings");
+  await page.getByRole("button", { name: "Resume runs" }).click();
+  await expect(page.getByRole("button", { name: "Pause all" })).toBeVisible();
+});
