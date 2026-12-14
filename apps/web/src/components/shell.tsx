@@ -3,7 +3,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Bot, Inbox, ListTree, Settings } from "lucide-react";
+import { Bot, Inbox, ListTree, Plug, Settings } from "lucide-react";
 import { AppShell, Button, FeelProvider, Rail, RailItem } from "@sightform/ui";
 import type { Session } from "@/domain/types";
 
@@ -51,6 +51,11 @@ export function Shell({
       <RailItem asChild active={active("/approvals")} label="Approvals" icon={<Inbox />}>
         <Link href="/approvals">
           <Inbox aria-hidden="true" />
+        </Link>
+      </RailItem>
+      <RailItem asChild active={active("/connectors")} label="Connectors" icon={<Plug />}>
+        <Link href="/connectors">
+          <Plug aria-hidden="true" />
         </Link>
       </RailItem>
     </Rail>

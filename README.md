@@ -112,6 +112,7 @@ The audit script is the one shipped with the UI kit. It needs the app running an
 | `OTEL_SDK_DISABLED` | `0` | `1` skips registering a tracer (trace ids collapse to zeros). |
 | `MOCK_MODEL_DELAY_MS` | `0` | Pause inside the mock model so the timeline can update on screen. |
 | `RUN_STALE_MS` | `900000` | Mark a `running` run failed when no step is newer than this. Default is 15 minutes. |
+| `MCP_CALL_TIMEOUT_MS` | `30000` | Per-call timeout for a streamable HTTP MCP tool. A timeout is stored as an error step. |
 | `E2E_BASE_URL` | unset | When set, Playwright uses this origin and does not start its own server. |
 | `E2E_ARTIFACTS_DIR` | `/opt/cursor/artifacts` | Where Playwright writes screenshots and the recording. |
 

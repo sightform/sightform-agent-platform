@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { gateTool, nextDemoAction, redactSecret, toolEffect } from "./policy";
+import type { Connector } from "@/domain/types";
+import { blastRadiusWarning, gateTool, nextDemoAction, redactSecret, toolEffect } from "./policy";
 
 const grants = [
   { connectorId: "mock", tool: "lookup_note" },
@@ -57,6 +58,38 @@ describe("MCP gateway", () => {
         policy: { default: "auto-reads", overrides: { lookup_note: "auto" }, expiresAfterHours: 24 },
       }),
     ).toBe("deny");
+  });
+
+  it("defaults read-only tools to auto and destructive or unmarked tools to approve", () => {
+    const grant = { connectorId: "jobs", tool: "search_jobs" };
+    expect(gateTool({ grants: [grant], connectorId: "jobs", tool: "search_jobs", effect: "read", approved: false, hints: { readOnlyHint: true } })).toBe("allow");
+    expect(gateTool({ grants: [{ connectorId: "jobs", tool: "charge_card" }], connectorId: "jobs", tool: "charge_card", effect: "read", approved: false, hints: { destructiveHint: true } })).toBe("needs_approval");
+    expect(gateTool({ grants: [{ connectorId: "jobs", tool: "mystery" }], connectorId: "jobs", tool: "mystery", effect: "read", approved: false, hints: {} })).toBe("needs_approval");
+  });
+
+  it("warns when an external read is granted with an external write", () => {
+    const connectors: Connector[] = [
+      {
+        id: "jobs",
+        name: "Jobs",
+        url: "http://127.0.0.1:9/mcp",
+        tools: [
+          { name: "search_jobs", description: "Search", readOnlyHint: true, untrusted: true },
+          { name: "charge_card", description: "Charge", destructiveHint: true },
+        ],
+        status: "ok",
+      },
+    ];
+    expect(blastRadiusWarning([{ connectorId: "jobs", tool: "search_jobs" }], connectors)).toBeNull();
+    expect(
+      blastRadiusWarning(
+        [
+          { connectorId: "jobs", tool: "search_jobs" },
+          { connectorId: "jobs", tool: "charge_card" },
+        ],
+        connectors,
+      ),
+    ).toMatch(/untrusted content/);
   });
 
   it("waits on a pending approval and does not repeat a finished tool", () => {

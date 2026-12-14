@@ -1,6 +1,7 @@
 import { createHmac } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { expect, type Page, test } from "@playwright/test";
+import { startMcpFixture } from "../src/mcp/test-server";
 
 const artifactsDir = process.env.E2E_ARTIFACTS_DIR || "/opt/cursor/artifacts";
 const baseURL = process.env.E2E_BASE_URL || "http://127.0.0.1:3100";
@@ -319,4 +320,22 @@ test("pause-all blocks a new run", async ({ page, browserName }) => {
   await viaRail(page, "Settings");
   await page.getByRole("button", { name: "Resume runs" }).click();
   await expect(page.getByRole("button", { name: "Pause all" })).toBeVisible();
+});
+
+test("add a streamable HTTP connector and sync its tools", async ({ page }) => {
+  const fixture = await startMcpFixture("e2e-mcp-token-not-real");
+  try {
+    await signIn(page);
+    await page.getByRole("link", { name: "Connectors", exact: true }).click();
+    await expect(page.getByRole("heading", { name: "Connectors", exact: true })).toBeVisible();
+    await page.getByLabel("Name").fill("Jobs fixture");
+    await page.getByLabel("URL").fill(fixture.url);
+    await page.getByLabel("Auth env var").fill("MCP_E2E_TOKEN");
+    await page.getByRole("button", { name: "Add connector" }).click();
+    await expect(page.getByText("search_jobs")).toBeVisible({ timeout: 20_000 });
+    await expect(page.getByText("read-only").first()).toBeVisible();
+    await expect(page.getByText("destructive").first()).toBeVisible();
+  } finally {
+    await fixture.close();
+  }
 });

@@ -3,6 +3,7 @@ import { notFound } from "next/navigation";
 import { Button, PageHeader } from "@sightform/ui";
 import { formatUsd, formatWhen } from "@/domain/cost";
 import { canWrite, type Trigger } from "@/domain/types";
+import { blastRadiusWarning } from "@/gateway/policy";
 import { createEnvSecretStore } from "@/seams/secrets";
 import { WEBHOOK_SECRET_REF } from "@/triggers/webhook";
 import { GrantModeFields } from "@/components/grant-modes";
@@ -45,6 +46,7 @@ export default async function AgentPage({
   const options = models.some((model) => `${model.provider}/${model.model}` === modelValue)
     ? models
     : [agent.model, ...models];
+  const warning = blastRadiusWarning(agent.tools, connectors);
 
   return (
     <div>
@@ -54,6 +56,7 @@ export default async function AgentPage({
         subtitle={`${agent.status} · ${agent.version > 0 ? `version ${agent.version}` : "no version yet"} · ${triggerLabel} · cap ${formatUsd(agent.limits.maxUsdPerRun)}`}
       />
       {error ? <p className="sf-plate mt-4 px-4 py-3 text-[13px]">{error}</p> : null}
+      {warning ? <p className="sf-plate mt-4 px-4 py-3 text-[13px]">{warning}</p> : null}
       {listed.error ? <p className="sf-plate mt-4 px-4 py-3 text-[13px]">{listed.error}</p> : null}
       {saved ? <p className="sf-plate mt-4 px-4 py-3 text-[13px]">Saved.</p> : null}
       {published &&

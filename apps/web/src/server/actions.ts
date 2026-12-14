@@ -3,9 +3,11 @@
 import { redirect } from "next/navigation";
 import { agentDailyCapMessage, dailyCapMessage, dailyCapReached } from "@/domain/cost";
 import { canApprove, canWrite, DEFAULT_MAX_STEPS, PAUSE_ALL_MESSAGE, type GrantMode, type ModelRef, type ToolGrant, type Trigger } from "@/domain/types";
+import { assertStreamableUrl, syncStreamableHttp } from "@/mcp/http-client";
+import { isEnvVarName } from "@/seams/secrets";
 import { cronValid } from "@/triggers/schedule";
 import { WEBHOOK_SECRET_REF } from "@/triggers/webhook";
-import { getEngine, getModels, getStore } from "@/server/container";
+import { getEngine, getModels, getSecrets, getStore } from "@/server/container";
 import { currentSession } from "@/server/session";
 
 function parseModel(value: string): ModelRef | null {
@@ -236,4 +238,89 @@ export async function setPauseAllAction(formData: FormData): Promise<void> {
     }
   }
   redirect("/settings");
+}
+
+export async function addConnectorAction(formData: FormData): Promise<void> {
+  const session = await currentSession();
+  if (!session) redirect("/login");
+  if (!canWrite(session.role)) redirect("/connectors?error=You%20cannot%20add%20connectors");
+  const name = String(formData.get("name") ?? "").trim();
+  const url = String(formData.get("url") ?? "").trim();
+  const secretName = String(formData.get("secretName") ?? "").trim();
+  const urlError = assertStreamableUrl(url);
+  if (!name || name.length > 80) redirect("/connectors?error=Name%20is%20required");
+  if (urlError) redirect(`/connectors?error=${encodeURIComponent(urlError)}`);
+  if (secretName && !isEnvVarName(secretName)) redirect("/connectors?error=Secret%20must%20be%20an%20env%20var%20name");
+  const store = await getStore();
+  const connector = await store.connectors.save({
+    id: crypto.randomUUID(),
+    name,
+    url,
+    authSecret: secretName ? { key: secretName } : undefined,
+    tools: [],
+    status: "error",
+    statusMessage: "Not synced yet",
+  });
+  await syncAndSave(connector.id);
+  redirect("/connectors");
+}
+
+export async function syncConnectorAction(formData: FormData): Promise<void> {
+  const session = await currentSession();
+  if (!session) redirect("/login");
+  if (!canWrite(session.role)) redirect("/connectors?error=You%20cannot%20sync%20connectors");
+  const id = String(formData.get("connectorId") ?? "");
+  await syncAndSave(id);
+  redirect("/connectors");
+}
+
+export async function setToolAllowedAction(formData: FormData): Promise<void> {
+  const session = await currentSession();
+  if (!session) redirect("/login");
+  if (!canWrite(session.role)) redirect("/connectors");
+  const id = String(formData.get("connectorId") ?? "");
+  const toolName = String(formData.get("tool") ?? "");
+  const allowed = formData.get("allowed") === "1";
+  const store = await getStore();
+  const connector = await store.connectors.get(id);
+  if (!connector) redirect("/connectors");
+  await store.connectors.save({
+    ...connector,
+    tools: connector.tools.map((tool) => (tool.name === toolName ? { ...tool, allowed } : tool)),
+  });
+  redirect("/connectors");
+}
+
+async function syncAndSave(id: string): Promise<void> {
+  const store = await getStore();
+  const connector = await store.connectors.get(id);
+  if (!connector || connector.url === "mock://local") return;
+  const urlError = assertStreamableUrl(connector.url);
+  if (urlError) {
+    await store.connectors.save({ ...connector, status: "error", statusMessage: urlError });
+    return;
+  }
+  let secret: string | null = null;
+  if (connector.authSecret) {
+    try {
+      secret = await getSecrets().get(connector.authSecret);
+    } catch (error) {
+      await store.connectors.save({
+        ...connector,
+        status: "error",
+        statusMessage: error instanceof Error ? error.message : "Secret is not set",
+      });
+      return;
+    }
+  }
+  const synced = await syncStreamableHttp(connector.url, secret);
+  if (synced.error || !synced.tools) {
+    await store.connectors.save({ ...connector, status: "error", statusMessage: synced.error ?? "Sync failed", lastSyncAt: new Date() });
+    return;
+  }
+  const tools = synced.tools.map((tool) => {
+    const previous = connector.tools.find((item) => item.name === tool.name);
+    return { ...tool, allowed: previous?.allowed ?? true };
+  });
+  await store.connectors.save({ ...connector, tools, status: "ok", statusMessage: undefined, lastSyncAt: new Date() });
 }

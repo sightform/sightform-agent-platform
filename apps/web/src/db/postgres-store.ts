@@ -297,6 +297,7 @@ function buildStore(db: DB): Store {
           authSecretKey: connector.authSecret?.key ?? null,
           tools: connector.tools,
           status: connector.status,
+          statusMessage: connector.statusMessage ?? null,
           lastSyncAt: connector.lastSyncAt ?? null,
         };
         if (existing) await db.update(connectorsTable).set(row).where(eq(connectorsTable.id, connector.id));
@@ -457,7 +458,8 @@ function toConnector(row: typeof connectorsTable.$inferSelect): Connector {
     url: row.url,
     authSecret: row.authSecretKey ? { key: row.authSecretKey } : undefined,
     tools: row.tools,
-    status: row.status as Connector["status"],
+    status: row.status === "ok" ? "ok" : "error",
+    statusMessage: row.statusMessage ?? (row.status === "ok" ? undefined : row.status),
     lastSyncAt: row.lastSyncAt ?? undefined,
   };
 }

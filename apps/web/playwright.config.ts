@@ -32,6 +32,7 @@ export default defineConfig({
           MOCK_CONNECTOR_SECRET: "mock-secret-not-real",
           APPROVAL_TIMEOUT_MS: "20000",
           WEBHOOK_SIGNING_SECRET: "webhook-secret-not-real",
+          MCP_E2E_TOKEN: "e2e-mcp-token-not-real",
           SEED_JOB_HUNT: "1",
           MOCK_MODEL_DELAY_MS: "600",
           OTEL_LOG_SPANS: "0",

@@ -79,6 +79,7 @@ export const connectorsTable = pgTable("connectors", {
   authSecretKey: text("auth_secret_key"),
   tools: jsonb("tools").notNull().$type<ConnectorTool[]>(),
   status: text("status").notNull(),
+  statusMessage: text("status_message"),
   lastSyncAt: timestamp("last_sync_at", { withTimezone: true }),
 });
 
@@ -221,8 +222,10 @@ export const SCHEMA_SQL = [
     auth_secret_key text,
     tools jsonb NOT NULL,
     status text NOT NULL,
+    status_message text,
     last_sync_at timestamptz
   )`,
+  `ALTER TABLE connectors ADD COLUMN IF NOT EXISTS status_message text`,
   `CREATE TABLE IF NOT EXISTS approvals (
     id text PRIMARY KEY,
     run_id text NOT NULL,

@@ -1,4 +1,4 @@
-import { DEFAULT_APPROVAL, type ApprovalPolicy, type GrantMode, type ToolGrant } from "@/domain/types";
+import { DEFAULT_APPROVAL, type ApprovalPolicy, type Connector, type GrantMode, type ToolGrant } from "@/domain/types";
 
 export type ToolEffect = "read" | "send" | "spend" | "delete";
 export type GateDecision = "deny" | "allow" | "needs_approval";
@@ -18,9 +18,22 @@ function stricter(left: GrantMode, right: GrantMode): GrantMode {
   return MODE_RANK[left] >= MODE_RANK[right] ? left : right;
 }
 
-/** Used only when the grant has no explicit mode. Reads are auto. Send, spend, and delete approve. */
-export function inferredMode(effect: ToolEffect, policy: ApprovalPolicy): GrantMode {
+/**
+ * Used only when the grant has no explicit mode.
+ * Annotations win: readOnlyHint is auto, destructiveHint or an unmarked tool is approve.
+ * With no annotations, send/spend/delete approve and other names are auto.
+ */
+export function inferredMode(
+  effect: ToolEffect,
+  policy: ApprovalPolicy,
+  hints?: { readOnlyHint?: boolean; destructiveHint?: boolean },
+): GrantMode {
   if (policy.default === "approve-all") return "approve";
+  if (hints) {
+    if (hints.destructiveHint) return "approve";
+    if (hints.readOnlyHint) return "auto";
+    return "approve";
+  }
   return effect === "read" ? "auto" : "approve";
 }
 
@@ -35,12 +48,13 @@ export function gateTool(input: {
   effect: ToolEffect;
   approved: boolean;
   policy?: ApprovalPolicy;
+  hints?: { readOnlyHint?: boolean; destructiveHint?: boolean };
 }): GateDecision {
   const grant = input.grants.find((item) => item.connectorId === input.connectorId && item.tool === input.tool);
   if (!grant) return "deny";
   const policy = input.policy ?? DEFAULT_APPROVAL;
   const override = policy.overrides[`${input.connectorId}/${input.tool}`] ?? policy.overrides[input.tool];
-  const fallback = inferredMode(input.effect, policy);
+  const fallback = inferredMode(input.effect, policy, input.hints);
   const mode = grant.mode ? (override ? stricter(grant.mode, override) : grant.mode) : override ? stricter(override, fallback) : fallback;
   if (mode === "deny") return "deny";
   if (mode === "approve" && !input.approved) return "needs_approval";
@@ -63,6 +77,23 @@ export function nextDemoAction(steps: DemoStep[]): { type: "call"; tool: string 
     if (!called.has(tool)) return { type: "call", tool };
   }
   return { type: "model" };
+}
+
+/** External read plus an external write. Mock tools are not external. */
+export function blastRadiusWarning(grants: ToolGrant[], connectors: Connector[]): string | null {
+  const specs = grants.flatMap((grant) => {
+    if (grant.mode === "deny") return [];
+    const connector = connectors.find((item) => item.id === grant.connectorId);
+    const tool = connector?.tools.find((item) => item.name === grant.tool);
+    if (!connector || !tool || tool.allowed === false || connector.url === "mock://local") return [];
+    return [{ tool }];
+  });
+  const untrustedRead = specs.some((item) => item.tool.untrusted === true || item.tool.readOnlyHint === true);
+  const externalWrite = specs.some((item) => item.tool.destructiveHint === true || item.tool.readOnlyHint !== true);
+  if (untrustedRead && externalWrite) {
+    return "This agent reads untrusted content from an external connector and can also write outside this install.";
+  }
+  return null;
 }
 
 export function redactSecret<T>(value: T, secret: string | null): T {

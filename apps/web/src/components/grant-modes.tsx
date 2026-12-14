@@ -13,7 +13,7 @@ export function GrantModeFields({
     <fieldset className="grid gap-3">
       <legend className="text-[13px] text-lg-ink">Tools</legend>
       {connectors.flatMap((connector) =>
-        connector.tools.map((tool) => {
+        connector.tools.filter((tool) => tool.allowed !== false).map((tool) => {
           const grant = grants.find((item) => item.connectorId === connector.id && item.tool === tool.name);
           const selected = grant ? `${connector.id}/${tool.name}:${grant.mode ?? "inherit"}` : "";
           return (

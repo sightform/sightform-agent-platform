@@ -1,0 +1,114 @@
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import type { ConnectorTool } from "@/domain/types";
+
+export const DEFAULT_MCP_CALL_TIMEOUT_MS = 30_000;
+
+export function mcpCallTimeoutMs(raw = process.env.MCP_CALL_TIMEOUT_MS): number {
+  if (!raw || raw.trim() === "") return DEFAULT_MCP_CALL_TIMEOUT_MS;
+  const value = Number(raw);
+  if (!Number.isFinite(value) || value <= 0) return DEFAULT_MCP_CALL_TIMEOUT_MS;
+  return value;
+}
+
+export function assertStreamableUrl(raw: string): string | null {
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    return "URL must be an http or https address.";
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") return "Connectors use streamable HTTP only.";
+  return null;
+}
+
+export interface McpSyncResult {
+  tools?: ConnectorTool[];
+  error?: string;
+}
+
+/** List tools from a streamable-http MCP server. Read tools are marked untrusted. */
+export async function syncStreamableHttp(url: string, secret: string | null): Promise<McpSyncResult> {
+  try {
+    const listed = await withClient(url, secret, (client) => client.listTools());
+    const tools = listed.tools.map((tool) => {
+      const readOnlyHint = tool.annotations?.readOnlyHint === true;
+      const destructiveHint = tool.annotations?.destructiveHint === true;
+      return {
+        name: tool.name,
+        description: tool.description ?? "",
+        readOnlyHint: readOnlyHint || undefined,
+        destructiveHint: destructiveHint || undefined,
+        inputSchema: tool.inputSchema,
+        allowed: true,
+        untrusted: readOnlyHint || undefined,
+      };
+    });
+    return { tools };
+  } catch (error) {
+    return { error: mcpError(error) };
+  }
+}
+
+export async function callStreamableTool(input: {
+  url: string;
+  secret: string | null;
+  name: string;
+  args: unknown;
+  timeoutMs: number;
+}): Promise<{ result?: unknown; error?: string }> {
+  const timer = new Promise<never>((_, reject) => {
+    setTimeout(() => reject(new Error(`MCP call timed out after ${input.timeoutMs}ms`)), input.timeoutMs);
+  });
+  try {
+    const result = await Promise.race([
+      withClient(input.url, input.secret, (client) =>
+        client.callTool(
+          { name: input.name, arguments: asArgs(input.args) },
+          undefined,
+          { timeout: input.timeoutMs },
+        ),
+      ),
+      timer,
+    ]);
+    if (result.isError) return { error: plainContent(result.content) || "Tool returned an error" };
+    return { result: plainContent(result.content) };
+  } catch (error) {
+    const message = mcpError(error);
+    return { error: message.includes("timed out") ? `MCP call timed out after ${input.timeoutMs}ms` : message };
+  }
+}
+
+async function withClient<T>(url: string, secret: string | null, run: (client: Client) => Promise<T>): Promise<T> {
+  const transport = new StreamableHTTPClientTransport(new URL(url), {
+    requestInit: secret ? { headers: { Authorization: `Bearer ${secret}` } } : undefined,
+  });
+  const client = new Client({ name: "sightform", version: "0.1.0" });
+  await client.connect(transport);
+  try {
+    return await run(client);
+  } finally {
+    await client.close().catch(() => undefined);
+  }
+}
+
+function asArgs(args: unknown): Record<string, unknown> {
+  if (args && typeof args === "object" && !Array.isArray(args)) return args as Record<string, unknown>;
+  return {};
+}
+
+function plainContent(content: unknown): string {
+  if (!Array.isArray(content)) return JSON.stringify(content ?? null);
+  const text = content.flatMap((part) => {
+    if (part && typeof part === "object" && "type" in part && part.type === "text" && "text" in part && typeof part.text === "string") {
+      return [part.text];
+    }
+    return [];
+  });
+  return text.join("\n") || JSON.stringify(content);
+}
+
+function mcpError(error: unknown): string {
+  if (error instanceof Error && error.message) return error.message;
+  return "MCP request failed";
+}

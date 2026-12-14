@@ -7,12 +7,15 @@ import {
   PAUSE_ALL_MESSAGE,
   type AgentVersion,
   type Approval,
+  type Connector,
+  type ConnectorTool,
   type Run,
   type ToolCall,
   type ToolGrant,
 } from "@/domain/types";
 import { gateTool, redactSecret, toolEffect } from "@/gateway/policy";
-import { callMockTool, MOCK_CONNECTOR, MOCK_CONNECTOR_ID } from "@/mcp/mock-server";
+import { callStreamableTool, mcpCallTimeoutMs } from "@/mcp/http-client";
+import { callMockTool, MOCK_CONNECTOR_ID } from "@/mcp/mock-server";
 import { approvalTimeoutMs, outcomeFromWait, type WaitEvent } from "@/runtime/approval-wait";
 import { sweepStaleRuns } from "@/runtime/stale";
 import type { ModelProvider } from "@/seams/model";
@@ -96,7 +99,8 @@ async function runLoop(runId: string, deps: ExecuteDeps, span: Span): Promise<Ru
   }
   const price = models.price(snapshot.model);
   const estimate = estimateCallUsd(snapshot.instructions.length + run.input.length, MAX_OUTPUT_TOKENS, price);
-  const tools = toolsFor(snapshot.tools);
+  const connectors = await store.connectors.list();
+  const tools = toolsFor(snapshot.tools, connectors);
   const secrets = deps.secrets;
   const waitMode = deps.wait ?? (process.env.RUN_ENGINE === "inngest" ? "return" : "poll");
   const timeoutMs = deps.timeoutMs ?? approvalTimeoutMs(snapshot.approval.expiresAfterHours);
@@ -106,7 +110,7 @@ async function runLoop(runId: string, deps: ExecuteDeps, span: Span): Promise<Ru
     if (budgetDecision(run.costUsd, snapshot.limits.maxUsdPerRun, estimate) === "budget_exceeded") {
       return stopForBudget(store, run.id, run.costUsd);
     }
-    await executeApprovedTools(store, secrets, run.id, snapshot);
+    await executeApprovedTools(store, secrets, run.id, snapshot, connectors);
 
     const approvals = await store.approvals.forRun(run.id);
     const messages = await history(store, run, approvals);
@@ -164,14 +168,14 @@ async function runLoop(runId: string, deps: ExecuteDeps, span: Span): Promise<Ru
       }
 
       for (const call of calls) {
-        const outcome = await settleToolCall(store, secrets, run.id, snapshot, call, timeoutMs);
+        const outcome = await settleToolCall(store, secrets, run.id, snapshot, connectors, call, timeoutMs);
         if (outcome !== "waiting") continue;
         if (waitMode === "return") return store.runs.get(run.id);
         const pending = (await store.approvals.forRun(run.id)).find((item) => item.status === "pending");
         if (!pending) continue;
         const denied = await holdForDecision(store, run.id, pending.id, pending.expiresAt.getTime() - Date.now());
         if (denied) return denied;
-        await executeApprovedTools(store, secrets, run.id, snapshot);
+        await executeApprovedTools(store, secrets, run.id, snapshot, connectors);
       }
     } catch (error) {
       const message = error instanceof Error ? error.message : "Model call failed";
@@ -196,17 +200,37 @@ interface ToolRequest {
   input: unknown;
 }
 
-function toolsFor(grants: ToolGrant[]): ToolSet {
+function toolsFor(grants: ToolGrant[], connectors: Connector[]): ToolSet {
   const tools: ToolSet = {};
   for (const grant of grants) {
-    if (grant.mode === "deny" || grant.connectorId !== MOCK_CONNECTOR_ID || tools[grant.tool]) continue;
-    const spec = MOCK_CONNECTOR.tools.find((item) => item.name === grant.tool);
-    tools[grant.tool] = tool({
+    if (grant.mode === "deny") continue;
+    const connector = connectors.find((item) => item.id === grant.connectorId);
+    const spec = connector?.tools.find((item) => item.name === grant.tool);
+    if (spec?.allowed === false) continue;
+    const name = modelToolName(grant.connectorId, grant.tool, grants);
+    if (tools[name]) continue;
+    const schema = spec?.inputSchema ?? schemaFor(grant.tool);
+    tools[name] = tool({
       description: spec?.description ?? grant.tool,
-      inputSchema: jsonSchema(schemaFor(grant.tool)),
+      inputSchema: jsonSchema(schema),
     });
   }
   return tools;
+}
+
+function modelToolName(connectorId: string, toolName: string, grants: ToolGrant[]): string {
+  const collision = grants.some((grant) => grant.tool === toolName && grant.connectorId !== connectorId && grant.mode !== "deny");
+  if (connectorId === MOCK_CONNECTOR_ID && !collision) return toolName;
+  return `${connectorId}__${toolName}`;
+}
+
+function resolveToolCall(name: string, connectors: Connector[], grants: ToolGrant[]): { connectorId: string; tool: string } {
+  for (const connector of connectors) {
+    const prefix = `${connector.id}__`;
+    if (name.startsWith(prefix)) return { connectorId: connector.id, tool: name.slice(prefix.length) };
+  }
+  const grant = grants.find((item) => item.tool === name);
+  return { connectorId: grant?.connectorId ?? MOCK_CONNECTOR_ID, tool: name };
 }
 
 function schemaFor(name: string): Record<string, unknown> {
@@ -259,24 +283,32 @@ async function settleToolCall(
   secrets: SecretStore | undefined,
   runId: string,
   snapshot: AgentVersion,
+  connectors: Connector[],
   call: ToolRequest,
   timeoutMs: number,
 ): Promise<"recorded" | "waiting"> {
   const key = idempotencyKey(runId, call.toolCallId);
   if (await hasToolKey(store, runId, key)) return "recorded";
+  const resolved = resolveToolCall(call.toolName, connectors, snapshot.tools);
   const args = callArgs(call.input);
+  const spec = toolSpec(connectors, resolved.connectorId, resolved.tool);
+  if (spec?.allowed === false) {
+    await recordTool(store, secrets, connectors, runId, resolved, args, { error: "Not allowed" }, 0, key);
+    return "recorded";
+  }
   const approved = await callApproved(store, runId, call.toolCallId);
   const decision = gateTool({
     grants: snapshot.tools,
-    connectorId: MOCK_CONNECTOR_ID,
-    tool: call.toolName,
-    effect: toolEffect(call.toolName),
+    connectorId: resolved.connectorId,
+    tool: resolved.tool,
+    effect: toolEffect(resolved.tool),
     approved,
     policy: snapshot.approval,
+    hints: spec,
   });
   if (decision === "deny") {
-    const listed = snapshot.tools.some((grant) => grant.connectorId === MOCK_CONNECTOR_ID && grant.tool === call.toolName);
-    await recordTool(store, secrets, runId, call.toolName, args, { error: listed ? "Denied" : NOT_GRANTED }, 0, key);
+    const listed = snapshot.tools.some((grant) => grant.connectorId === resolved.connectorId && grant.tool === resolved.tool);
+    await recordTool(store, secrets, connectors, runId, resolved, args, { error: listed ? "Denied" : NOT_GRANTED }, 0, key);
     return "recorded";
   }
   if (decision === "needs_approval") {
@@ -289,22 +321,28 @@ async function settleToolCall(
     const approval = await store.approvals.create({
       runId,
       stepId: "",
-      connectorId: MOCK_CONNECTOR_ID,
-      tool: call.toolName,
+      connectorId: resolved.connectorId,
+      tool: resolved.tool,
       args,
-      reason: `${toolEffect(call.toolName)} needs approval`,
+      reason: `${toolEffect(resolved.tool)} needs approval`,
       expiresAt: new Date(Date.now() + timeoutMs),
     });
     await store.runs.appendStep(runId, { kind: "approval", approvalId: approval.id, toolCallId: call.toolCallId, startedAt: now, endedAt: now });
     await store.runs.update(runId, { status: "waiting_approval" });
     return "waiting";
   }
-  await executeGrantedTool(store, secrets, runId, call.toolName, args, key);
+  await executeGrantedTool(store, secrets, connectors, runId, resolved, args, key);
   return "recorded";
 }
 
 /** Runs an approved write that has not been stored under its tool-call key. */
-async function executeApprovedTools(store: Store, secrets: SecretStore | undefined, runId: string, snapshot: AgentVersion): Promise<void> {
+async function executeApprovedTools(
+  store: Store,
+  secrets: SecretStore | undefined,
+  runId: string,
+  snapshot: AgentVersion,
+  connectors: Connector[],
+): Promise<void> {
   const steps = await store.runs.steps(runId);
   const approvals = await store.approvals.forRun(runId);
   for (const step of steps) {
@@ -313,17 +351,25 @@ async function executeApprovedTools(store: Store, secrets: SecretStore | undefin
     if (approval?.status !== "approved") continue;
     const key = idempotencyKey(runId, step.toolCallId);
     if (steps.some((item) => item.kind === "tool" && item.call.idempotencyKey === key)) continue;
+    const resolved = { connectorId: approval.connectorId || MOCK_CONNECTOR_ID, tool: approval.tool };
+    const spec = toolSpec(connectors, resolved.connectorId, resolved.tool);
+    if (spec?.allowed === false) continue;
     const decision = gateTool({
       grants: snapshot.tools,
-      connectorId: approval.connectorId || MOCK_CONNECTOR_ID,
-      tool: approval.tool,
-      effect: toolEffect(approval.tool),
+      connectorId: resolved.connectorId,
+      tool: resolved.tool,
+      effect: toolEffect(resolved.tool),
       approved: true,
       policy: snapshot.approval,
+      hints: spec,
     });
     if (decision !== "allow") continue;
-    await executeGrantedTool(store, secrets, runId, approval.tool, approval.args, key);
+    await executeGrantedTool(store, secrets, connectors, runId, resolved, approval.args, key);
   }
+}
+
+function toolSpec(connectors: Connector[], connectorId: string, toolName: string): ConnectorTool | undefined {
+  return connectors.find((item) => item.id === connectorId)?.tools.find((item) => item.name === toolName);
 }
 
 async function callApproved(store: Store, runId: string, toolCallId: string): Promise<boolean> {
@@ -346,37 +392,57 @@ async function hasToolKey(store: Store, runId: string, key: string): Promise<boo
 async function executeGrantedTool(
   store: Store,
   secrets: SecretStore | undefined,
+  connectors: Connector[],
   runId: string,
-  toolName: string,
+  resolved: { connectorId: string; tool: string },
   args: unknown,
   key: string,
 ): Promise<void> {
   if (await hasToolKey(store, runId, key)) return;
+  const connector = connectors.find((item) => item.id === resolved.connectorId) ?? (await store.connectors.get(resolved.connectorId));
   const started = Date.now();
-  const raw = callMockTool(toolName);
-  await recordTool(store, secrets, runId, toolName, args, raw, Date.now() - started, key);
+  const raw = connector && connector.url !== "mock://local"
+    ? await callStreamableTool({
+        url: connector.url,
+        secret: await readSecret(secrets, connector),
+        name: resolved.tool,
+        args,
+        timeoutMs: mcpCallTimeoutMs(),
+      })
+    : callMockTool(resolved.tool);
+  await recordTool(store, secrets, connectors, runId, resolved, args, raw, Date.now() - started, key);
+}
+
+async function readSecret(secrets: SecretStore | undefined, connector: Connector): Promise<string | null> {
+  if (!connector.authSecret || !secrets) return null;
+  try {
+    return await secrets.get(connector.authSecret);
+  } catch {
+    return null;
+  }
 }
 
 async function recordTool(
   store: Store,
   secrets: SecretStore | undefined,
+  connectors: Connector[],
   runId: string,
-  toolName: string,
+  resolved: { connectorId: string; tool: string },
   args: unknown,
   raw: { result?: unknown; error?: string },
   ms: number,
   key: string,
 ): Promise<void> {
   if (await hasToolKey(store, runId, key)) return;
-  const connector = await store.connectors.get(MOCK_CONNECTOR_ID);
-  const secret = connector?.authSecret && secrets ? await secrets.get(connector.authSecret) : null;
+  const connector = connectors.find((item) => item.id === resolved.connectorId) ?? (await store.connectors.get(resolved.connectorId));
+  const secret = connector ? await readSecret(secrets, connector) : null;
   const safe = redactSecret(raw, secret);
   const now = new Date();
   await store.runs.appendStep(runId, {
     kind: "tool",
     call: {
-      connectorId: MOCK_CONNECTOR_ID,
-      tool: toolName,
+      connectorId: resolved.connectorId,
+      tool: resolved.tool,
       args: redactSecret(args, secret),
       result: safe.result,
       error: safe.error,

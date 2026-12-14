@@ -10,12 +10,22 @@ export interface SecretStore {
   exists: (ref: SecretRef) => Promise<boolean>;
 }
 
-/** Env names for each ref. Add a ref here when a later milestone needs one. Never log the value. */
+/** Env names for each ref. A key that is itself an env var name is read directly. Never log the value. */
 const ENV_KEYS: Record<string, string[]> = {
   "model/api-key": ["MODEL_API_KEY"],
   "connector/mock": ["MOCK_CONNECTOR_SECRET"],
   "webhook/signing": ["WEBHOOK_SIGNING_SECRET"],
 };
+
+export function isEnvVarName(key: string): boolean {
+  return /^[A-Z][A-Z0-9_]*$/.test(key);
+}
+
+function envNames(key: string): string[] {
+  if (ENV_KEYS[key]) return ENV_KEYS[key];
+  if (isEnvVarName(key)) return [key];
+  return [];
+}
 
 export function createSecretStore(env: Record<string, string | undefined> = process.env, fetchImpl: typeof fetch = fetch): SecretStore {
   if ((env.SECRET_STORE ?? "env") === "vault") return createVaultSecretStore(env, fetchImpl);
@@ -51,8 +61,8 @@ export function createEnvSecretStore(env: Record<string, string | undefined> = p
   return {
     id: "env",
     async get(ref) {
-      const names = ENV_KEYS[ref.key];
-      if (!names) throw new Error(`Unknown secret ref "${ref.key}"`);
+      const names = envNames(ref.key);
+      if (names.length === 0) throw new Error(`Unknown secret ref "${ref.key}"`);
       for (const name of names) {
         const value = env[name];
         if (value) return value;
@@ -60,8 +70,7 @@ export function createEnvSecretStore(env: Record<string, string | undefined> = p
       throw new Error(`Secret "${ref.key}" is not set`);
     },
     async exists(ref) {
-      const names = ENV_KEYS[ref.key] ?? [];
-      return names.some((name) => Boolean(env[name]));
+      return envNames(ref.key).some((name) => Boolean(env[name]));
     },
   };
 }

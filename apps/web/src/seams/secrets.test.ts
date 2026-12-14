@@ -14,6 +14,10 @@ describe("SecretStore env adapter", () => {
     await expect(empty.exists({ key: "model/api-key" })).resolves.toBe(false);
     await expect(empty.get({ key: "model/api-key" })).rejects.toThrow(/not set/);
     await expect(empty.get({ key: "connector/gmail" })).rejects.toThrow(/Unknown secret ref/);
+    const named = createEnvSecretStore({ MCP_TOKEN: "mcp-secret-not-real" });
+    await expect(named.get({ key: "MCP_TOKEN" })).resolves.toBe("mcp-secret-not-real");
+    await expect(named.exists({ key: "MCP_TOKEN" })).resolves.toBe(true);
+    await expect(named.exists({ key: "MCP_MISSING" })).resolves.toBe(false);
   });
 });
 

@@ -1,0 +1,123 @@
+import { Button, PageHeader } from "@sightform/ui";
+import { formatWhen } from "@/domain/cost";
+import { canWrite } from "@/domain/types";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { addConnectorAction, setToolAllowedAction, syncConnectorAction } from "@/server/actions";
+import { getStore } from "@/server/container";
+import { createEnvSecretStore } from "@/seams/secrets";
+import { currentSession } from "@/server/session";
+
+export const dynamic = "force-dynamic";
+
+export default async function ConnectorsPage({ searchParams }: { searchParams: Promise<{ error?: string }> }) {
+  const session = await currentSession();
+  const { error } = await searchParams;
+  const store = await getStore();
+  const connectors = await store.connectors.list();
+  const secrets = createEnvSecretStore();
+  const writable = session ? canWrite(session.role) : false;
+  const rows = await Promise.all(
+    connectors.map(async (connector) => ({
+      connector,
+      secretSet: connector.authSecret ? await secrets.exists(connector.authSecret) : false,
+    })),
+  );
+
+  return (
+    <div>
+      <PageHeader title="Connectors" subtitle="Streamable HTTP MCP servers. Secrets are env var names." />
+      {error ? <p className="sf-plate mt-4 px-4 py-3 text-[13px]">{error}</p> : null}
+
+      {writable ? (
+        <form action={addConnectorAction} className="sf-plate mt-6 grid max-w-xl gap-4 p-5">
+          <h2 className="text-[16px] text-lg-ink">Add connector</h2>
+          <div className="grid gap-1.5">
+            <Label htmlFor="name">Name</Label>
+            <Input id="name" name="name" required maxLength={80} />
+          </div>
+          <div className="grid gap-1.5">
+            <Label htmlFor="url">URL</Label>
+            <Input id="url" name="url" type="url" required placeholder="https://mcp.example.com/mcp" />
+          </div>
+          <div className="grid gap-1.5">
+            <Label htmlFor="secretName">Auth env var</Label>
+            <Input id="secretName" name="secretName" placeholder="MCP_TOKEN" autoComplete="off" />
+          </div>
+          <Button type="submit" variant="black">
+            Add connector
+          </Button>
+        </form>
+      ) : null}
+
+      <ul className="mt-6 grid gap-4">
+        {rows.map(({ connector, secretSet }) => (
+          <li key={connector.id} className="sf-plate grid gap-3 p-5">
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <h2 className="text-[16px] text-lg-ink">{connector.name}</h2>
+              <p className="text-[12px] text-lg-muted">{connector.status === "ok" ? "ok" : "error"}</p>
+            </div>
+            <p className="break-all text-[13px] text-lg-body">{connector.url}</p>
+            <p className="text-[12px] text-lg-muted">
+              {connector.authSecret ? `${connector.authSecret.key}: ${secretSet ? "set" : "not set"}` : "No auth"} · last sync{" "}
+              {connector.lastSyncAt ? formatWhen(connector.lastSyncAt) : "never"}
+            </p>
+            {connector.statusMessage ? <p className="text-[13px] text-lg-ink">{connector.statusMessage}</p> : null}
+            {writable && connector.url !== "mock://local" ? (
+              <form action={syncConnectorAction}>
+                <input type="hidden" name="connectorId" value={connector.id} />
+                <Button type="submit" variant="raised" size="sm">
+                  Sync now
+                </Button>
+              </form>
+            ) : null}
+            {connector.tools.length === 0 ? (
+              <p className="text-[13px] text-lg-muted">No tools yet.</p>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full min-w-[520px] text-left text-[14px]">
+                  <thead className="text-[12px] text-lg-muted">
+                    <tr>
+                      <th className="py-2 pr-3 font-medium">Tool</th>
+                      <th className="py-2 pr-3 font-medium">Hints</th>
+                      <th className="py-2 font-medium">Allow</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {connector.tools.map((tool) => (
+                      <tr key={tool.name} className="border-t border-lg-hairline">
+                        <td className="py-2 pr-3">
+                          <p className="text-lg-ink">{tool.name}</p>
+                          <p className="text-[12px] text-lg-muted">{tool.description}</p>
+                        </td>
+                        <td className="py-2 pr-3 text-[12px] text-lg-muted">
+                          {[tool.readOnlyHint ? "read-only" : null, tool.destructiveHint ? "destructive" : null, tool.untrusted ? "untrusted" : null]
+                            .filter(Boolean)
+                            .join(", ") || "write"}
+                        </td>
+                        <td className="py-2">
+                          {writable ? (
+                            <form action={setToolAllowedAction}>
+                              <input type="hidden" name="connectorId" value={connector.id} />
+                              <input type="hidden" name="tool" value={tool.name} />
+                              <input type="hidden" name="allowed" value={tool.allowed === false ? "1" : "0"} />
+                              <Button type="submit" variant="ghost" size="sm">
+                                {tool.allowed === false ? "Allow" : "Disallow"}
+                              </Button>
+                            </form>
+                          ) : (
+                            <span className="text-[12px] text-lg-muted">{tool.allowed === false ? "no" : "yes"}</span>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}

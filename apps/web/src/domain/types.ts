@@ -34,15 +34,23 @@ export interface ConnectorTool {
   description: string;
   readOnlyHint?: boolean;
   destructiveHint?: boolean;
+  /** JSON Schema for the tool input. Mock tools omit it. */
+  inputSchema?: Record<string, unknown>;
+  /** False hides the tool from the builder and the model. Omitted means allowed. */
+  allowed?: boolean;
+  /** Read tools from an external connector. Set on sync. */
+  untrusted?: boolean;
 }
 
 export interface Connector {
   id: ID;
   name: string;
   url: string;
+  /** Env var name, or a known secret ref such as connector/mock. Never a value. */
   authSecret?: SecretRef;
   tools: ConnectorTool[];
-  status: "ok" | "unreachable" | "auth_failed";
+  status: "ok" | "error";
+  statusMessage?: string;
   lastSyncAt?: Date;
 }
 
