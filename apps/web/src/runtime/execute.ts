@@ -70,7 +70,13 @@ async function runLoop(runId: string, deps: ExecuteDeps, span: Span): Promise<Ru
     return stopForDailyCap(store, run.id, dailyCapMessage(spentToday, org.dailyCapUsd));
   }
 
-  const model = await models.getModel(agent.model);
+  let model;
+  try {
+    model = await models.getModel(agent.model);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Model call failed";
+    return fail(store, run.id, message);
+  }
   const price = models.price(agent.model);
   const estimate = estimateCallUsd(agent.instructions.length + run.input.length, MAX_OUTPUT_TOKENS, price);
 

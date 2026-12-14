@@ -10,6 +10,7 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { deleteAgentAction, runAgentAction, setAgentStatusAction, updateAgentAction } from "@/server/actions";
 import { getModels, getStore } from "@/server/container";
+import { readModelList } from "@/seams/model";
 import { currentSession } from "@/server/session";
 
 export const dynamic = "force-dynamic";
@@ -27,7 +28,8 @@ export default async function AgentPage({
   const store = await getStore();
   const agent = await store.agents.get(id);
   if (!agent) notFound();
-  const [models, runs] = await Promise.all([getModels().listModels(), store.runs.list(agent.id)]);
+  const [listed, runs] = await Promise.all([readModelList(getModels()), store.runs.list(agent.id)]);
+  const models = listed.models;
   const writable = session ? canWrite(session.role) : false;
   const webhook = agent.triggers.find((trigger): trigger is Extract<Trigger, { kind: "webhook" }> => trigger.kind === "webhook");
   const schedule = agent.triggers.find((trigger): trigger is Extract<Trigger, { kind: "schedule" }> => trigger.kind === "schedule");
@@ -46,6 +48,7 @@ export default async function AgentPage({
         subtitle={`${agent.status} · ${triggerLabel} · cap ${formatUsd(agent.limits.maxUsdPerRun)}`}
       />
       {error ? <p className="sf-plate mt-4 px-4 py-3 text-[13px]">{error}</p> : null}
+      {listed.error ? <p className="sf-plate mt-4 px-4 py-3 text-[13px]">{listed.error}</p> : null}
       {saved ? <p className="sf-plate mt-4 px-4 py-3 text-[13px]">Saved.</p> : null}
 
       <form action={updateAgentAction} className="sf-plate mt-6 grid max-w-xl gap-4 p-5">

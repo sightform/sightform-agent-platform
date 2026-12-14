@@ -48,6 +48,10 @@ test("login, use the rail, create an agent, run it, and sign out", async ({ page
   expect(health.ok()).toBeTruthy();
   const body = (await health.json()) as { traceId: string };
   expect(body.traceId).toMatch(/[1-9a-f]/i);
+  const modelHealth = await page.request.get("/api/health/model");
+  expect(modelHealth.ok()).toBeTruthy();
+  const modelBody = (await modelHealth.json()) as { ok: boolean; provider: string };
+  expect(modelBody).toMatchObject({ ok: true, provider: "mock" });
   const registered = await page.request.get("/api/health/inngest");
   expect(registered.ok()).toBeTruthy();
   const registration = (await registered.json()) as { engine: string; registeredUrls?: string[] };

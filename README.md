@@ -16,7 +16,7 @@ cp .env.example .env
 pnpm dev
 ```
 
-Open http://localhost:3000 and sign in as `owner@sightform.local` / `owner-dev-password`. The default model is a mock, so no API key is required. Data is stored in `apps/web/.data/sightform` (PGlite, Postgres-compatible) until you point `DATABASE_URL` at Postgres.
+Open http://localhost:3000 and sign in as `owner@sightform.local` / `owner-dev-password`. The default model is a local llama.cpp server (`LLAMACPP_BASE_URL`). No API key. For `pnpm dev` on the host, set that URL to `http://127.0.0.1:8090/v1`. Tests set `MODEL_PROVIDER=mock`. Data is stored in `apps/web/.data/sightform` (PGlite, Postgres-compatible) until you point `DATABASE_URL` at Postgres.
 
 With Docker (Postgres, Redis, Inngest, and the web app):
 
@@ -92,11 +92,13 @@ The audit script is the one shipped with the UI kit. It needs the app running an
 | `SEED_DEFAULT_RUN_CAP_USD` | `1` | Default per-run cap for a new agent. Enforced. |
 | `SEED_TRACE_RETENTION_DAYS` | `14` | Stored setting. A sweeper is later. |
 | `SECRET_STORE` | `env` | `env` or `vault`. See the seams section. |
-| `MODEL_API_KEY` | empty | Value behind secret ref `model/api-key`. Mock does not read it. |
+| `MODEL_API_KEY` | empty | Value behind secret ref `model/api-key`. llamacpp and mock do not read it. gemini, openai-compat, and azure do. |
 | `MOCK_CONNECTOR_SECRET` | empty | Value behind secret ref `connector/mock`. The mock tools never write it into a step. |
-| `MODEL_PROVIDER` | `mock` | `mock`, `openai-compat`, or `gemini`. |
-| `MODEL_NAME` | `mock-small` | Model id for mock and OpenAI-compatible. Gemini lists its own ids. |
-| `MODEL_BASE_URL` | `https://api.openai.com/v1` | OpenAI-compatible base URL. |
+| `MODEL_PROVIDER` | `llamacpp` | `llamacpp` (default), `mock` (tests), `openai-compat`, `azure`, or `gemini`. |
+| `MODEL_NAME` | `mock-small` | Model id for mock, OpenAI-compatible, and Azure. llamacpp uses `LLAMACPP_MODEL`. Gemini lists its own ids. |
+| `MODEL_BASE_URL` | `https://api.openai.com/v1` | OpenAI-compatible and Azure base URL. Not used by llamacpp. |
+| `LLAMACPP_BASE_URL` | `http://host.docker.internal:8090/v1` | llama-server OpenAI base. No API key. |
+| `LLAMACPP_MODEL` | empty | Optional. Empty reads the first id from `GET /v1/models`. Set it for a router or multi-model server. |
 | `RUN_ENGINE` | `inline` | `inline` or `inngest`. |
 | `INNGEST_EVENT_KEY` | dev hex | Event key. Even-length hex. Replace before a real deploy. |
 | `INNGEST_SIGNING_KEY` | dev hex | Signing key. Even-length hex. Replace before a real deploy. |
@@ -112,11 +114,35 @@ The audit script is the one shipped with the UI kit. It needs the app running an
 | `E2E_BASE_URL` | unset | When set, Playwright uses this origin and does not start its own server. |
 | `E2E_ARTIFACTS_DIR` | `/opt/cursor/artifacts` | Where Playwright writes screenshots and the recording. |
 
+## Local models
+
+The default provider is `llamacpp`. It calls a [llama.cpp](https://github.com/ggml-org/llama.cpp) `llama-server` on the OpenAI-compatible API (`/v1/chat/completions` and `/v1/models`). There is no API key. The client sends a dummy bearer token because the SDK wants a string. llama-server ignores it.
+
+`LLAMACPP_BASE_URL` defaults to `http://host.docker.internal:8090/v1`. Port 8090 is what [TheHoff10/llama-cpp-unraid](https://github.com/TheHoff10/llama-cpp-unraid) exposes (`EXPOSE 8090`, and the run example uses `--port 8090`). That image does not change the API path and does not set `--alias`. Stock `llama-server` listens on 8080. Use 8080 in `LLAMACPP_BASE_URL` only when you are running stock defaults. Compose sets `extra_hosts: host.docker.internal:host-gateway` so the name resolves on Linux. For `pnpm dev` on the host, set `LLAMACPP_BASE_URL=http://127.0.0.1:8090/v1`.
+
+Leave `LLAMACPP_MODEL` empty. The app then uses the first id from `GET /v1/models`. With `-m /models/your-model.gguf` and no `--alias`, that id is the GGUF file name. Agents seeded at boot store `local` until a run resolves the live id.
+
+Swap models either way:
+
+1. Restart llama-server with a different GGUF. On the Unraid image the flags go after the image name, for example `-m /models/other.gguf --host 0.0.0.0 --port 8090`. Leave `LLAMACPP_MODEL` empty.
+2. If the server is a router or hosts more than one model (`--models-dir`, or a proxy in front of several llama-server processes), set `LLAMACPP_MODEL` to the id you want and restart the web app.
+
+If llama-server is down, the web process stays up. `GET /api/health/model` returns 503 and the JSON names `LLAMACPP_BASE_URL`. A run is stored as failed with that same message. Pages that list models show the message instead of crashing. `mock` and `gemini` do not call llama.cpp.
+
+Gemini stays available for comparison. It is not the default:
+
+```bash
+MODEL_PROVIDER=gemini
+MODEL_API_KEY=your-key
+```
+
+Tests and Playwright set `MODEL_PROVIDER=mock`, so the suite never needs a live model.
+
 ## The four seams
 
 Code lives in `apps/web/src/seams`. The agent runtime (`src/runtime/execute.ts`) does not import a vendor SDK.
 
-1. **ModelProvider** (`model.ts`). `mock` returns a fixed answer and token counts. `openai-compat` uses the AI SDK OpenAI-compatible client (`MODEL_BASE_URL` + `model/api-key`). `gemini` uses the AI SDK Google client and the same secret ref. `price()` is a hand-set table, not a live feed.
+1. **ModelProvider** (`model.ts`). `llamacpp` is a thin wrapper on the OpenAI-compatible client (`LLAMACPP_BASE_URL`, dummy key, optional `LLAMACPP_MODEL`). `mock` returns a fixed answer and token counts. `openai-compat` uses the same client with `MODEL_BASE_URL` and `model/api-key`. `azure` uses that client with `AZURE_OPENAI_BASE_URL`. `gemini` uses the AI SDK Google client and the same secret ref. `price()` is a hand-set table, not a live feed. Local llama.cpp is priced at $0.
 2. **AuthProvider** (`auth.ts`). Local email and password. The cookie holds a user id. The role is read from the Store on every request. Mounted at `/api/auth/*`.
 3. **Store** (`store.ts`, adapter in `src/db/postgres-store.ts`). Repository interface. Drizzle and row types stay inside the adapter. v0 is Postgres only: a bundled container or any Postgres URL. PGlite is the no-Docker path and speaks the same schema.
 4. **SecretStore** (`secrets.ts`). `env` maps `model/api-key` to `MODEL_API_KEY`, `connector/mock` to `MOCK_CONNECTOR_SECRET`, and `webhook/signing` to `WEBHOOK_SIGNING_SECRET`. `vault` reads HashiCorp KV v2 at `VAULT_ADDR` (`secret/data/<ref>`, field `value`) with `VAULT_TOKEN`. Callers pass a `{ key }` ref. The UI shows set or not set, never the value. The gateway reads the connector secret at call time and strips the value if it would otherwise land in a step.
@@ -135,7 +161,7 @@ VAULT_ADDR=http://vault:8200
 VAULT_TOKEN=replace-me
 ```
 
-`AUTH_PROVIDER` is `local` or `oidc`. `MODEL_PROVIDER` is `mock`, `openai-compat`, `azure`, or `gemini`. `SECRET_STORE` is `env` or `vault`. OIDC matches the email to a user already in the Store and keeps that role. A new email is stored as viewer.
+`AUTH_PROVIDER` is `local` or `oidc`. `MODEL_PROVIDER` is `llamacpp`, `mock`, `openai-compat`, `azure`, or `gemini`. `SECRET_STORE` is `env` or `vault`. OIDC matches the email to a user already in the Store and keeps that role. A new email is stored as viewer.
 
 `SEED_JOB_HUNT=1` adds three agents on boot if they are missing: Job scout (daily 07:00 UTC), Resume tailor, and Outreach drafter. They use the mock connector. Compose sets this. Set it to anything else to skip them.
 
@@ -151,4 +177,4 @@ OIDC and cloud secret managers are later. Schedules use a five-field cron and fi
 
 ## Guessed defaults
 
-Seed owner `owner@sightform.local` / `owner-dev-password`. Org daily cap $25, default run cap $1, trace retention 14 days, max 8 steps. Ports 3000 (web), 5432 (Postgres), 6379 (Redis), 8288 and 8289 (Inngest), 4318 (OTLP). Mock model id `mock-small`. OpenAI-compatible default id `gpt-4o-mini`. Gemini ids `gemini-2.5-flash` and `gemini-2.5-pro`. Prices in `src/seams/model.ts` are hand-set planning numbers. Mock prices are synthetic so a demo run shows a cost. Inngest image `inngest/inngest:v1.56.0`. Signing key default is 64 `b` characters. Event key default is 64 `a` characters. `MOCK_CONNECTOR_SECRET` default `mock-secret-not-real`. Approval wait defaults to 24 hours. Compose does not set `APPROVAL_TIMEOUT_MS`. The embedded Playwright server uses 20000 milliseconds. Dev Inngest is on host ports 8298 and 8299. `WEBHOOK_SIGNING_SECRET` default `webhook-secret-not-real`. None of these are production secrets.
+Seed owner `owner@sightform.local` / `owner-dev-password`. Org daily cap $25, default run cap $1, trace retention 14 days, max 8 steps. Ports 3000 (web), 5432 (Postgres), 6379 (Redis), 8288 and 8289 (Inngest), 4318 (OTLP). Default model provider `llamacpp`. Default llama.cpp base `http://host.docker.internal:8090/v1` (port 8090 from TheHoff10/llama-cpp-unraid; stock llama-server is 8080). Placeholder model id `local` when `LLAMACPP_MODEL` is empty. Local llama.cpp price is $0. Mock model id `mock-small`. OpenAI-compatible default id `gpt-4o-mini`. Gemini ids `gemini-2.5-flash` and `gemini-2.5-pro`. Prices in `src/seams/model.ts` are hand-set planning numbers. Mock prices are synthetic so a demo run shows a cost. Inngest image `inngest/inngest:v1.56.0`. Signing key default is 64 `b` characters. Event key default is 64 `a` characters. `MOCK_CONNECTOR_SECRET` default `mock-secret-not-real`. Approval wait defaults to 24 hours. Compose does not set `APPROVAL_TIMEOUT_MS`. The embedded Playwright server uses 20000 milliseconds and `MODEL_PROVIDER=mock`. Dev Inngest is on host ports 8298 and 8299. `WEBHOOK_SIGNING_SECRET` default `webhook-secret-not-real`. None of these are production secrets.

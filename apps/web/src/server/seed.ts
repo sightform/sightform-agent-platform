@@ -1,4 +1,5 @@
 import { MOCK_CONNECTOR } from "@/mcp/mock-server";
+import { LLAMACPP_PLACEHOLDER_MODEL } from "@/seams/model";
 import type { Store } from "@/seams/store";
 
 function num(name: string, fallback: number): number {
@@ -34,11 +35,20 @@ export async function seed(store: Store): Promise<void> {
   if (process.env.SEED_JOB_HUNT === "1") await seedJobHunt(store);
 }
 
+/** Model stored on agents created at boot. llamacpp resolves `local` from /v1/models at call time. */
+function seededModel(): { provider: string; model: string } {
+  const provider = process.env.MODEL_PROVIDER?.trim() || "llamacpp";
+  if (provider === "llamacpp") return { provider, model: process.env.LLAMACPP_MODEL?.trim() || LLAMACPP_PLACEHOLDER_MODEL };
+  if (provider === "mock") return { provider, model: process.env.MODEL_NAME?.trim() || "mock-small" };
+  if (provider === "gemini") return { provider, model: process.env.MODEL_NAME?.trim() || "gemini-2.5-flash" };
+  return { provider, model: process.env.MODEL_NAME?.trim() || "gpt-4o-mini" };
+}
+
 /** Sample showcase agents. Real MCP servers replace the mock grants later. */
 export async function seedJobHunt(store: Store): Promise<void> {
   const names = new Set((await store.agents.list()).map((agent) => agent.name));
   const limits = { maxSteps: 8, maxUsdPerRun: 1, maxUsdPerDay: 25 };
-  const model = { provider: process.env.MODEL_PROVIDER || "mock", model: process.env.MODEL_NAME || "mock-small" };
+  const model = seededModel();
   const specs = [
     {
       name: "Job scout",

@@ -14,9 +14,14 @@ function parseModel(value: string): ModelRef | null {
   return { provider: value.slice(0, slash), model: value.slice(slash + 1) };
 }
 
-async function allowed(model: ModelRef): Promise<boolean> {
-  const models = await getModels().listModels();
-  return models.some((item) => item.provider === model.provider && item.model === model.model);
+async function allowed(model: ModelRef): Promise<true | string> {
+  try {
+    const models = await getModels().listModels();
+    if (models.some((item) => item.provider === model.provider && item.model === model.model)) return true;
+    return "That model is not available.";
+  } catch (error) {
+    return error instanceof Error ? error.message : "Model list failed";
+  }
 }
 
 function parseTrigger(formData: FormData): Trigger | string {
@@ -60,8 +65,10 @@ export async function createAgentAction(formData: FormData): Promise<void> {
   const runCap = Number(formData.get("runCapUsd"));
   const trigger = parseTrigger(formData);
   const error = formError(name, instructions, model, runCap) ?? (typeof trigger === "string" ? trigger : null);
-  if (error || !model || typeof trigger === "string" || !(await allowed(model))) {
-    redirect(`/agents/new?error=${encodeURIComponent(error ?? "That model is not available.")}`);
+  const availability = model ? await allowed(model) : "Pick a model.";
+  if (error || !model || typeof trigger === "string" || availability !== true) {
+    const message = error ?? (typeof availability === "string" ? availability : "That model is not available.");
+    redirect(`/agents/new?error=${encodeURIComponent(message)}`);
   }
   const store = await getStore();
   const org = await store.org.get();
@@ -95,8 +102,10 @@ export async function updateAgentAction(formData: FormData): Promise<void> {
   const model = parseModel(String(formData.get("model") ?? ""));
   const runCap = Number(formData.get("runCapUsd"));
   const error = formError(name, instructions, model, runCap);
-  if (error || !model || !(await allowed(model))) {
-    redirect(`/agents/${id}?error=${encodeURIComponent(error ?? "That model is not available.")}`);
+  const availability = model ? await allowed(model) : "Pick a model.";
+  if (error || !model || availability !== true) {
+    const message = error ?? (typeof availability === "string" ? availability : "That model is not available.");
+    redirect(`/agents/${id}?error=${encodeURIComponent(message)}`);
   }
   const store = await getStore();
   const org = await store.org.get();

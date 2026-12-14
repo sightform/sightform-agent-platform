@@ -6,6 +6,7 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { createAgentAction } from "@/server/actions";
 import { getModels, getStore } from "@/server/container";
+import { readModelList } from "@/seams/model";
 import { currentSession } from "@/server/session";
 
 export const dynamic = "force-dynamic";
@@ -16,13 +17,15 @@ export default async function NewAgentPage({ searchParams }: { searchParams: Pro
   if (!canWrite(session.role)) redirect("/agents?error=You%20cannot%20create%20agents");
   const { error } = await searchParams;
   const store = await getStore();
-  const [models, org, connectors] = await Promise.all([getModels().listModels(), store.org.get(), store.connectors.list()]);
+  const [listed, org, connectors] = await Promise.all([readModelList(getModels()), store.org.get(), store.connectors.list()]);
+  const models = listed.models;
   const cap = org?.defaultRunCapUsd ?? 1;
 
   return (
     <div>
       <PageHeader title="New agent" subtitle="Name, instructions, a model, and the tools this agent may call." />
       {error ? <p className="sf-plate mt-4 px-4 py-3 text-[13px]">{error}</p> : null}
+      {listed.error ? <p className="sf-plate mt-4 px-4 py-3 text-[13px]">{listed.error}</p> : null}
       <form action={createAgentAction} className="sf-plate mt-6 grid max-w-xl gap-4 p-5">
         <div className="grid gap-1.5">
           <Label htmlFor="name">Name</Label>

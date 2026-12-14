@@ -188,6 +188,22 @@ describe("agent run", () => {
     expect(finished?.status).toBe("failed");
     expect(finished?.error).toMatch(/model down/);
   });
+
+  it("records a failed run when the provider cannot be reached", async () => {
+    const { store, models } = await fixture({ cap: 10, price: { inUsdPer1M: 1, outUsdPer1M: 1 } });
+    models.getModel = async () => {
+      throw new Error("llama.cpp server is unreachable at http://host.docker.internal:8090/v1 (LLAMACPP_BASE_URL).");
+    };
+    const run = await store.runs.create({
+      agentId: (await store.agents.list())[0]!.id,
+      agentVersion: 1,
+      trigger: "manual",
+      input: "Go",
+    });
+    const finished = await executeAgentRun(run.id, { store, models });
+    expect(finished?.status).toBe("failed");
+    expect(finished?.error).toMatch(/LLAMACPP_BASE_URL/);
+  });
 });
 
 async function fixture(opts: {

@@ -2,6 +2,7 @@ import { Button, PageHeader } from "@sightform/ui";
 import { formatUsd } from "@/domain/cost";
 import { setPauseAllAction } from "@/server/actions";
 import { getModels, getStore } from "@/server/container";
+import { readModelList } from "@/seams/model";
 import { createEnvSecretStore } from "@/seams/secrets";
 import { currentSession } from "@/server/session";
 
@@ -20,7 +21,8 @@ export default async function SettingsPage() {
   const store = await getStore();
   const [org, users, connectors] = await Promise.all([store.org.get(), store.users.list(), store.connectors.list()]);
   const models = getModels();
-  const listed = await models.listModels();
+  const listedResult = await readModelList(models);
+  const listed = listedResult.models;
   const secrets = createEnvSecretStore();
   const keySet = await secrets.exists({ key: "model/api-key" });
   const connectorRows = await Promise.all(
@@ -71,6 +73,7 @@ export default async function SettingsPage() {
           <Row label="Default run cap" value={formatUsd(org?.defaultRunCapUsd ?? 0)} />
           <Row label="Trace retention" value={`${org?.traceRetentionDays ?? 0} days`} />
         </dl>
+        {listedResult.error ? <p className="mt-3 text-[13px] text-lg-ink">{listedResult.error}</p> : null}
         <p className="mt-3 text-[12px] text-lg-muted">A run does not start once today's spend reaches the daily cap. Each run also stops at its own cap.</p>
       </section>
       <section className="sf-plate mt-4 p-5">

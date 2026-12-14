@@ -43,13 +43,86 @@ const MOCK_PRICE: TokenPrice = { inUsdPer1M: 5, outUsdPer1M: 15 };
 
 const MODEL_SECRET = { key: "model/api-key" };
 
-export function createModelProvider(secrets: SecretStore, env: Record<string, string | undefined> = process.env): ModelProvider {
-  const id = env.MODEL_PROVIDER ?? "mock";
+/**
+ * Paul's Unraid image (TheHoff10/llama-cpp-unraid) exposes llama-server on 8090.
+ * The image does not change the API path: OpenAI routes stay under /v1.
+ * Stock llama-server listens on 8080; this default follows that image.
+ */
+export const DEFAULT_LLAMACPP_BASE_URL = "http://host.docker.internal:8090/v1";
+
+/** Stored on seeded agents until /v1/models reports the loaded GGUF. llama-server serves that model. */
+export const LLAMACPP_PLACEHOLDER_MODEL = "local";
+
+/** llama-server does not check a key. The OpenAI-compatible client still wants a string. */
+const LLAMACPP_DUMMY_API_KEY = "llamacpp";
+
+const LLAMACPP_PROBE_MS = 4000;
+
+export function createModelProvider(
+  secrets: SecretStore,
+  env: Record<string, string | undefined> = process.env,
+  fetchImpl: typeof fetch = fetch,
+): ModelProvider {
+  const id = blank(env.MODEL_PROVIDER) ?? "llamacpp";
+  if (id === "llamacpp") return createLlamaCppProvider(env, fetchImpl);
   if (id === "mock") return createMockProvider(env);
   if (id === "gemini") return createGeminiProvider(secrets);
   if (id === "openai-compat") return createOpenAIProvider(secrets, env);
   if (id === "azure") return createAzureProvider(secrets, env);
-  throw new Error(`Unknown MODEL_PROVIDER "${id}". Use mock, openai-compat, azure, or gemini.`);
+  throw new Error(`Unknown MODEL_PROVIDER "${id}". Use llamacpp, mock, openai-compat, azure, or gemini.`);
+}
+
+function blank(value: string | undefined): string | undefined {
+  const trimmed = value?.trim();
+  return trimmed ? trimmed : undefined;
+}
+
+/** OpenAI-compatible base, always ending in /v1. */
+export function llamaCppBaseUrl(env: Record<string, string | undefined>): string {
+  const raw = (blank(env.LLAMACPP_BASE_URL) ?? DEFAULT_LLAMACPP_BASE_URL).replace(/\/+$/, "");
+  return raw.endsWith("/v1") ? raw : `${raw}/v1`;
+}
+
+export interface ModelHealth {
+  ok: boolean;
+  provider: string;
+  model?: string;
+  baseUrl?: string;
+  error?: string;
+}
+
+/**
+ * Probe the configured provider. mock, gemini, openai-compat, and azure do not call llama.cpp.
+ * A down llama-server returns ok: false and names LLAMACPP_BASE_URL. It does not throw.
+ */
+export async function checkModelHealth(
+  env: Record<string, string | undefined> = process.env,
+  fetchImpl: typeof fetch = fetch,
+): Promise<ModelHealth> {
+  const id = blank(env.MODEL_PROVIDER) ?? "llamacpp";
+  if (id !== "llamacpp") return { ok: true, provider: id };
+  const baseUrl = llamaCppBaseUrl(env);
+  try {
+    const ids = await fetchLlamaCppModelIds(baseUrl, fetchImpl);
+    const configured = blank(env.LLAMACPP_MODEL);
+    return { ok: true, provider: id, baseUrl, model: configured ?? ids[0] };
+  } catch (error) {
+    return {
+      ok: false,
+      provider: id,
+      baseUrl,
+      error: error instanceof Error ? error.message : llamaCppUnreachableMessage(baseUrl),
+    };
+  }
+}
+
+/** Page reads. A down server becomes a message instead of an unhandled exception. */
+export async function readModelList(models: ModelProvider): Promise<{ models: ModelRef[]; error: string | null }> {
+  try {
+    return { models: await models.listModels(), error: null };
+  } catch (error) {
+    return { models: [], error: error instanceof Error ? error.message : "Model list failed" };
+  }
 }
 
 function createMockProvider(env: Record<string, string | undefined>): ModelProvider {
@@ -149,5 +222,93 @@ function createGeminiProvider(secrets: SecretStore): ModelProvider {
       const google = createGoogleGenerativeAI({ apiKey });
       return google.languageModel(ref.model);
     },
+  };
+}
+
+/** Local inference has no per-token invoice. The daily cap still applies to any non-zero step cost. */
+const LLAMACPP_PRICE: TokenPrice = { inUsdPer1M: 0, outUsdPer1M: 0 };
+
+function createLlamaCppProvider(env: Record<string, string | undefined>, fetchImpl: typeof fetch): ModelProvider {
+  const baseUrl = llamaCppBaseUrl(env);
+  const configured = blank(env.LLAMACPP_MODEL);
+  return {
+    id: "llamacpp",
+    async listModels() {
+      if (configured) return [{ provider: "llamacpp", model: configured }];
+      const ids = await fetchLlamaCppModelIds(baseUrl, fetchImpl);
+      return ids.map((model) => ({ provider: "llamacpp", model }));
+    },
+    price() {
+      return LLAMACPP_PRICE;
+    },
+    async getModel(ref) {
+      const ids = await fetchLlamaCppModelIds(baseUrl, fetchImpl);
+      const modelId = pickLlamaModel(ref.model, configured, ids);
+      const client = createOpenAICompatible({
+        name: "llamacpp",
+        baseURL: baseUrl,
+        apiKey: LLAMACPP_DUMMY_API_KEY,
+        fetch: llamaCppFetch(baseUrl, fetchImpl),
+      });
+      return client.languageModel(modelId);
+    },
+  };
+}
+
+function pickLlamaModel(requested: string, configured: string | undefined, reported: string[]): string {
+  if (requested && requested !== LLAMACPP_PLACEHOLDER_MODEL) return requested;
+  if (configured) return configured;
+  return reported[0] ?? LLAMACPP_PLACEHOLDER_MODEL;
+}
+
+function llamaCppUnreachableMessage(baseUrl: string, cause?: unknown): string {
+  const detail = cause instanceof Error && cause.message ? ` ${cause.message}` : "";
+  return `llama.cpp server is unreachable at ${baseUrl} (LLAMACPP_BASE_URL). Start llama-server, or set LLAMACPP_BASE_URL to its OpenAI-compatible base, including /v1.${detail}`;
+}
+
+async function fetchLlamaCppModelIds(baseUrl: string, fetchImpl: typeof fetch): Promise<string[]> {
+  const url = `${baseUrl}/models`;
+  let response: Response;
+  try {
+    response = await fetchImpl(url, {
+      method: "GET",
+      headers: { Authorization: `Bearer ${LLAMACPP_DUMMY_API_KEY}` },
+      signal: AbortSignal.timeout(LLAMACPP_PROBE_MS),
+    });
+  } catch (cause) {
+    throw new Error(llamaCppUnreachableMessage(baseUrl, cause));
+  }
+  if (!response.ok) {
+    throw new Error(`llama.cpp server at ${baseUrl} (LLAMACPP_BASE_URL) returned HTTP ${response.status} for /models.`);
+  }
+  let body: unknown;
+  try {
+    body = await response.json();
+  } catch {
+    throw new Error(`llama.cpp server at ${baseUrl} (LLAMACPP_BASE_URL) returned a non-JSON body from /models.`);
+  }
+  const data = body && typeof body === "object" && "data" in body ? (body as { data?: unknown }).data : undefined;
+  const ids = Array.isArray(data)
+    ? data.flatMap((item) => {
+        if (!item || typeof item !== "object" || !("id" in item)) return [];
+        const id = (item as { id?: unknown }).id;
+        return typeof id === "string" && id.trim() ? [id.trim()] : [];
+      })
+    : [];
+  if (ids.length === 0) {
+    throw new Error(
+      `llama.cpp server at ${baseUrl} (LLAMACPP_BASE_URL) reported no models at /models. Load a GGUF, or set LLAMACPP_MODEL.`,
+    );
+  }
+  return ids;
+}
+
+function llamaCppFetch(baseUrl: string, fetchImpl: typeof fetch): typeof fetch {
+  return async (input, init) => {
+    try {
+      return await fetchImpl(input, init);
+    } catch (cause) {
+      throw new Error(llamaCppUnreachableMessage(baseUrl, cause));
+    }
   };
 }
