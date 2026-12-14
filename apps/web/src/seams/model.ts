@@ -4,6 +4,8 @@ import { MockLanguageModelV3 } from "ai/test";
 import type { LanguageModel } from "ai";
 import type { ModelRef } from "@/domain/types";
 import type { TokenPrice } from "@/domain/cost";
+import { DEMO_TOOL_ORDER } from "@/gateway/policy";
+import { DEMO_ARGS } from "@/mcp/mock-server";
 import type { SecretStore } from "@/seams/secrets";
 
 /**
@@ -125,24 +127,73 @@ export async function readModelList(models: ModelProvider): Promise<{ models: Mo
   }
 }
 
+/**
+ * One mock turn. With tools offered, emit lookup_note, then delete_note, then send_note,
+ * skipping any tool that already has a tool result in the prompt. Otherwise return text.
+ * Callers pass this through generateText, the same path as llamacpp.
+ */
+export function mockTurn(
+  options: { prompt?: unknown; tools?: ReadonlyArray<{ name?: string }> },
+  overrides?: { text?: string; tokensIn?: number; tokensOut?: number },
+) {
+  const tokensIn = overrides?.tokensIn ?? MOCK_TOKENS_IN;
+  const tokensOut = overrides?.tokensOut ?? MOCK_TOKENS_OUT;
+  const usage = {
+    inputTokens: { total: tokensIn, noCache: tokensIn, cacheRead: 0, cacheWrite: 0 },
+    outputTokens: { total: tokensOut, text: tokensOut, reasoning: 0 },
+  };
+  const offered = options.tools?.some((item) => item.name) ?? false;
+  const answered = toolResultsIn(options.prompt);
+  const next = offered ? DEMO_TOOL_ORDER.find((name) => !answered.has(name)) : undefined;
+  if (next) {
+    return {
+      content: [
+        {
+          type: "tool-call" as const,
+          toolCallId: `call_${next}`,
+          toolName: next,
+          input: JSON.stringify(DEMO_ARGS[next] ?? {}),
+        },
+      ],
+      finishReason: { unified: "tool-calls" as const, raw: undefined },
+      usage,
+      warnings: [],
+    };
+  }
+  return {
+    content: [{ type: "text" as const, text: overrides?.text ?? MOCK_TEXT }],
+    finishReason: { unified: "stop" as const, raw: undefined },
+    usage,
+    warnings: [],
+  };
+}
+
+function toolResultsIn(prompt: unknown): Set<string> {
+  const names = new Set<string>();
+  if (!Array.isArray(prompt)) return names;
+  for (const message of prompt) {
+    if (!message || typeof message !== "object" || !("content" in message)) continue;
+    const content = (message as { content?: unknown }).content;
+    if (!Array.isArray(content)) continue;
+    for (const part of content) {
+      if (!part || typeof part !== "object") continue;
+      const record = part as { type?: unknown; toolName?: unknown };
+      if (record.type === "tool-result" && typeof record.toolName === "string") names.add(record.toolName);
+    }
+  }
+  return names;
+}
+
 function createMockProvider(env: Record<string, string | undefined>): ModelProvider {
   const modelName = env.MODEL_NAME || "mock-small";
   const ref = { provider: "mock", model: modelName };
   const model = new MockLanguageModelV3({
     provider: "mock",
     modelId: modelName,
-    doGenerate: async () => {
+    doGenerate: async (options) => {
       const delay = Number(env.MOCK_MODEL_DELAY_MS ?? "0");
       if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
-      return {
-        content: [{ type: "text", text: MOCK_TEXT }],
-        finishReason: { unified: "stop", raw: undefined },
-        usage: {
-          inputTokens: { total: MOCK_TOKENS_IN, noCache: MOCK_TOKENS_IN, cacheRead: 0, cacheWrite: 0 },
-          outputTokens: { total: MOCK_TOKENS_OUT, text: MOCK_TOKENS_OUT, reasoning: 0 },
-        },
-        warnings: [],
-      };
+      return mockTurn(options);
     },
   });
   return {

@@ -53,8 +53,11 @@ describe.each([
     const run = await store.runs.create({ agentId: agent.id, agentVersion: 1, trigger: "manual", input: "Go" });
     const claimed = await store.runs.claim(run.id);
     expect(claimed?.status).toBe("running");
-    const again = await store.runs.claim(run.id);
-    expect(again?.status).toBe("running");
+    expect(await store.runs.claim(run.id)).toBeNull();
+    await store.runs.update(run.id, { status: "waiting_approval" });
+    const resumed = await store.runs.claim(run.id);
+    expect(resumed?.status).toBe("running");
+    expect(await store.runs.claim(run.id)).toBeNull();
     const now = new Date();
     await store.runs.appendStep(run.id, {
       kind: "llm",

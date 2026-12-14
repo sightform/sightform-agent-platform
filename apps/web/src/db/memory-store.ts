@@ -128,7 +128,6 @@ export function createMemoryStore(): Store {
           run.status = "running";
           return run;
         }
-        if (run.status === "running") return run;
         return null;
       },
       async update(id, patch) {

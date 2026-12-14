@@ -7,7 +7,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { costUsd, sumStepCosts } from "@/domain/cost";
 import { APPROVAL_TIMEOUT_MESSAGE, DEFAULT_MAX_STEPS, PAUSE_ALL_MESSAGE } from "@/domain/types";
 import { createMemoryStore } from "@/db/memory-store";
-import type { ModelProvider } from "@/seams/model";
+import { mockTurn, type ModelProvider } from "@/seams/model";
 import { executeAgentRun } from "./execute";
 
 const exporter = new InMemorySpanExporter();
@@ -125,20 +125,22 @@ describe("agent run", () => {
     }
     expect(approvalId).not.toBe("");
     expect((await store.runs.get(run.id))?.status).toBe("waiting_approval");
-    expect(calls()).toBe(0);
+    expect(calls()).toBe(3);
     const mid = JSON.stringify(await store.runs.steps(run.id));
     expect(mid).toContain("Mock note");
     expect(mid).toContain("Not granted");
+    expect(mid).not.toContain('"sent":true');
     expect(mid).not.toContain("mock-secret-not-real");
     await store.approvals.decide(approvalId, { status: "approved", userId: "owner", comment: "ship it" });
     const finished = await pending;
     expect(finished?.status).toBe("succeeded");
     expect(finished?.output).toBe("Done");
+    expect(finished?.costUsd).toBeGreaterThan(0);
     const after = JSON.stringify(await store.runs.steps(run.id));
     expect(after).toContain('"sent":true');
     expect(after).not.toContain("mock-secret-not-real");
     expect((await store.approvals.get(approvalId))?.comment).toBe("ship it");
-    expect(calls()).toBe(1);
+    expect(calls()).toBe(4);
   });
 
   it("denies the run when the approval wait times out", async () => {
@@ -157,7 +159,8 @@ describe("agent run", () => {
     expect(finished?.status).toBe("failed");
     expect(finished?.error).toBe(APPROVAL_TIMEOUT_MESSAGE);
     expect((await store.approvals.forRun(run.id))[0]?.status).toBe("expired");
-    expect(calls()).toBe(0);
+    expect(JSON.stringify(await store.runs.steps(run.id))).not.toContain('"sent":true');
+    expect(calls()).toBe(3);
   });
 
   it("does not call the model when pause-all is on", async () => {
@@ -204,6 +207,112 @@ describe("agent run", () => {
     expect(finished?.status).toBe("failed");
     expect(finished?.error).toMatch(/LLAMACPP_BASE_URL/);
   });
+
+  it("runs a granted read at zero price and does not execute an ungranted tool", async () => {
+    const { store, models, calls } = await fixture({ cap: 10, price: { inUsdPer1M: 0, outUsdPer1M: 0 }, text: "Done" });
+    const { MOCK_CONNECTOR } = await import("@/mcp/mock-server");
+    await store.connectors.save(MOCK_CONNECTOR);
+    const agent = await store.agents.create({
+      name: "Read",
+      instructions: "Read the note.",
+      model: { provider: "fake", model: "fake-1" },
+      tools: [{ connectorId: "mock", tool: "lookup_note" }],
+      limits: { maxSteps: DEFAULT_MAX_STEPS, maxUsdPerRun: 10, maxUsdPerDay: 25 },
+    });
+    const run = await store.runs.create({ agentId: agent.id, agentVersion: 1, trigger: "manual", input: "Go" });
+    const finished = await executeAgentRun(run.id, { store, models });
+    expect(finished?.status).toBe("succeeded");
+    expect(finished?.output).toBe("Done");
+    expect(finished?.costUsd).toBe(0);
+    const body = JSON.stringify(await store.runs.steps(run.id));
+    expect(body).toContain("Mock note");
+    expect(body).toContain("Not granted");
+    expect(body).not.toContain('"deleted":true');
+    expect(body).not.toContain('"sent":true');
+    const llm = (await store.runs.steps(run.id)).filter((step) => step.kind === "llm");
+    expect(llm.length).toBeGreaterThan(0);
+    expect(llm.every((step) => step.kind === "llm" && step.costUsd === 0 && step.ms >= 0)).toBe(true);
+    expect(calls()).toBe(4);
+  });
+
+  it("does not call the model again when the run is already running", async () => {
+    const { store, models, calls } = await fixture({ cap: 10, price: { inUsdPer1M: 0, outUsdPer1M: 0 } });
+    const run = await store.runs.create({
+      agentId: (await store.agents.list())[0]!.id,
+      agentVersion: 1,
+      trigger: "manual",
+      input: "Go",
+    });
+    expect((await store.runs.claim(run.id))?.status).toBe("running");
+    const finished = await executeAgentRun(run.id, { store, models });
+    expect(calls()).toBe(0);
+    expect(finished?.status).toBe("running");
+  });
+
+  it("does not execute a tool whose idempotency key is already stored", async () => {
+    const store = createMemoryStore();
+    await store.org.save({ name: "Sightform", dailyCapUsd: 25, defaultRunCapUsd: 1, traceRetentionDays: 14, paused: false });
+    const { MOCK_CONNECTOR } = await import("@/mcp/mock-server");
+    await store.connectors.save(MOCK_CONNECTOR);
+    const agent = await store.agents.create({
+      name: "Once",
+      instructions: "Read.",
+      model: { provider: "fake", model: "fake-1" },
+      tools: [{ connectorId: "mock", tool: "lookup_note" }],
+      limits: { maxSteps: 2, maxUsdPerRun: 10, maxUsdPerDay: 25 },
+    });
+    const run = await store.runs.create({ agentId: agent.id, agentVersion: 1, trigger: "manual", input: "Go" });
+    const now = new Date();
+    await store.runs.appendStep(run.id, {
+      kind: "tool",
+      call: {
+        connectorId: "mock",
+        tool: "lookup_note",
+        args: { id: "n1" },
+        result: { note: "already" },
+        ms: 1,
+        idempotencyKey: `${run.id}:lookup_note`,
+      },
+      startedAt: now,
+      endedAt: now,
+    });
+    let calls = 0;
+    const model = new MockLanguageModelV3({
+      provider: "fake",
+      modelId: "fake-1",
+      doGenerate: async () => {
+        calls += 1;
+        return {
+          content: [{ type: "tool-call", toolCallId: `again-${calls}`, toolName: "lookup_note", input: "{\"id\":\"n1\"}" }],
+          finishReason: { unified: "tool-calls", raw: undefined },
+          usage: {
+            inputTokens: { total: 1, noCache: 1, cacheRead: 0, cacheWrite: 0 },
+            outputTokens: { total: 1, text: 1, reasoning: 0 },
+          },
+          warnings: [],
+        };
+      },
+    });
+    const models: ModelProvider = {
+      id: "llamacpp",
+      async getModel() {
+        return model as unknown as LanguageModel;
+      },
+      async listModels() {
+        return [{ provider: "llamacpp", model: "local" }];
+      },
+      price() {
+        return { inUsdPer1M: 0, outUsdPer1M: 0 };
+      },
+    };
+    const finished = await executeAgentRun(run.id, { store, models });
+    expect(finished?.status).toBe("failed");
+    expect(finished?.error).toBe("Step limit reached before a final answer");
+    const tools = (await store.runs.steps(run.id)).filter((step) => step.kind === "tool");
+    expect(tools).toHaveLength(1);
+    expect(tools[0]?.kind === "tool" && tools[0].call.result).toEqual({ note: "already" });
+    expect(calls).toBe(2);
+  });
 });
 
 async function fixture(opts: {
@@ -229,18 +338,10 @@ async function fixture(opts: {
   const model = new MockLanguageModelV3({
     provider: "fake",
     modelId: "fake-1",
-    doGenerate: async () => {
+    doGenerate: async (options) => {
       calls += 1;
       if (opts.fail) throw new Error("model down");
-      return {
-        content: [{ type: "text", text: opts.text ?? "ok" }],
-        finishReason: { unified: "stop", raw: undefined },
-        usage: {
-          inputTokens: { total: tokensIn, noCache: tokensIn, cacheRead: 0, cacheWrite: 0 },
-          outputTokens: { total: tokensOut, text: tokensOut, reasoning: 0 },
-        },
-        warnings: [],
-      };
+      return mockTurn(options, { text: opts.text ?? "ok", tokensIn, tokensOut });
     },
   });
   const models: ModelProvider = {

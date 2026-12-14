@@ -62,7 +62,10 @@ export interface Store {
     list: (agentId?: ID) => Promise<Run[]>;
     get: (id: ID) => Promise<Run | null>;
     create: (input: NewRun) => Promise<Run>;
-    /** Move queued -> running. Returns the run when it is running, or null when it is already terminal. */
+    /**
+     * Move queued or waiting_approval to running.
+     * Returns null when the run is already running or terminal, so a retry does not execute again.
+     */
     claim: (id: ID) => Promise<Run | null>;
     update: (id: ID, patch: RunPatch) => Promise<Run>;
     appendStep: (runId: ID, step: StepDraft) => Promise<Step>;

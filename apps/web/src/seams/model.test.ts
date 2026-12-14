@@ -6,6 +6,7 @@ import {
   DEFAULT_LLAMACPP_BASE_URL,
   llamaCppBaseUrl,
   MOCK_TEXT,
+  mockTurn,
   readModelList,
 } from "./model";
 
@@ -18,6 +19,26 @@ describe("ModelProvider", () => {
     const model = await models.getModel({ provider: "mock", model: "mock-small" });
     expect(typeof model === "string" ? model : model.modelId).toBe("mock-small");
     expect(MOCK_TEXT.length).toBeGreaterThan(0);
+  });
+
+  it("emits the demo tool calls, then text once each tool has a result", () => {
+    const first = mockTurn({ tools: [{ name: "lookup_note" }], prompt: [] });
+    expect(first.content[0]).toMatchObject({ type: "tool-call", toolName: "lookup_note" });
+    const afterLookup = mockTurn({
+      tools: [{ name: "lookup_note" }, { name: "send_note" }],
+      prompt: [{ role: "tool", content: [{ type: "tool-result", toolName: "lookup_note" }] }],
+    });
+    expect(afterLookup.content[0]).toMatchObject({ type: "tool-call", toolName: "delete_note" });
+    const done = mockTurn({
+      tools: [{ name: "lookup_note" }],
+      prompt: [
+        { role: "tool", content: [{ type: "tool-result", toolName: "lookup_note" }] },
+        { role: "tool", content: [{ type: "tool-result", toolName: "delete_note" }] },
+        { role: "tool", content: [{ type: "tool-result", toolName: "send_note" }] },
+      ],
+    });
+    expect(done.content[0]).toMatchObject({ type: "text", text: MOCK_TEXT });
+    expect(mockTurn({ tools: [], prompt: [] }).content[0]).toMatchObject({ type: "text" });
   });
 
   it("openai-compat and gemini expose ids, lists, and prices without calling the network", async () => {

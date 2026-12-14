@@ -214,8 +214,6 @@ function buildStore(db: DB): Store {
           .where(and(eq(runsTable.id, id), eq(runsTable.status, "waiting_approval")))
           .returning();
         if (resumed[0]) return toRun(resumed[0]);
-        const current = await this.get(id);
-        if (current?.status === "running") return current;
         return null;
       },
       async update(id, patch: RunPatch) {

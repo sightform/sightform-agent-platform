@@ -1,15 +1,25 @@
-import { generateText } from "ai";
+import { generateText, jsonSchema, tool, type ModelMessage, type ToolSet } from "ai";
 import { trace, type Span, SpanStatusCode } from "@opentelemetry/api";
 import { budgetDecision, costUsd, dailyCapMessage, dailyCapReached, estimateCallUsd, sumStepCosts } from "@/domain/cost";
-import { APPROVAL_REJECTED_MESSAGE, APPROVAL_TIMEOUT_MESSAGE, PAUSE_ALL_MESSAGE, type Run, type Step } from "@/domain/types";
-import { gateTool, nextDemoAction, redactSecret, toolEffect, type DemoStep } from "@/gateway/policy";
-import { callMockTool, DEMO_ARGS, MOCK_CONNECTOR_ID } from "@/mcp/mock-server";
+import {
+  APPROVAL_REJECTED_MESSAGE,
+  APPROVAL_TIMEOUT_MESSAGE,
+  PAUSE_ALL_MESSAGE,
+  type Approval,
+  type Run,
+  type Step,
+  type ToolCall,
+  type ToolGrant,
+} from "@/domain/types";
+import { gateTool, redactSecret, toolEffect } from "@/gateway/policy";
+import { callMockTool, MOCK_CONNECTOR, MOCK_CONNECTOR_ID } from "@/mcp/mock-server";
 import { approvalTimeoutMs, outcomeFromWait, type WaitEvent } from "@/runtime/approval-wait";
 import type { ModelProvider } from "@/seams/model";
 import type { SecretStore } from "@/seams/secrets";
 import type { Store } from "@/seams/store";
 
 const MAX_OUTPUT_TOKENS = 256;
+const NOT_GRANTED = "Not granted to this agent";
 
 export interface ExecuteDeps {
   store: Store;
@@ -21,8 +31,9 @@ export interface ExecuteDeps {
 }
 
 /**
- * One manual run. Called by the Inngest function and by the inline engine.
- * The per-run USD cap is checked before the model is contacted.
+ * One run. Called by the Inngest function and by the inline engine.
+ * Granted tools are passed into generateText. Tool calls go through gateTool.
+ * A run already marked running is left alone so a retry cannot call the model again.
  */
 export async function executeAgentRun(runId: string, deps?: Partial<ExecuteDeps>): Promise<Run | null> {
   const resolved = await resolveDeps(deps);
@@ -79,38 +90,20 @@ async function runLoop(runId: string, deps: ExecuteDeps, span: Span): Promise<Ru
   }
   const price = models.price(agent.model);
   const estimate = estimateCallUsd(agent.instructions.length + run.input.length, MAX_OUTPUT_TOKENS, price);
-
+  const tools = toolsFor(agent.tools);
   const secrets = deps.secrets;
   const waitMode = deps.wait ?? (process.env.RUN_ENGINE === "inngest" ? "return" : "poll");
   const timeoutMs = deps.timeoutMs ?? approvalTimeoutMs(agent.approval.expiresAfterHours);
+
   for (let step = 0; step < agent.limits.maxSteps; step += 1) {
     if ((await store.org.get())?.paused) return stopForPause(store, run.id);
     if (budgetDecision(run.costUsd, agent.limits.maxUsdPerRun, estimate) === "budget_exceeded") {
       return stopForBudget(store, run.id, run.costUsd);
     }
+    await executeApprovedTools(store, secrets, run.id, agent.tools);
 
-    if (agent.tools.length > 0 && models.id === "mock") {
-      const action = nextDemoAction(await demoSteps(store, run.id));
-      if (action.type === "wait") {
-        const pending = (await store.approvals.forRun(run.id)).find((item) => item.status === "pending");
-        if (!pending || waitMode === "return") return store.runs.get(run.id);
-        const denied = await holdForDecision(store, run.id, pending.id, pending.expiresAt.getTime() - Date.now());
-        if (denied) return denied;
-        continue;
-      }
-      if (action.type === "call") {
-        const pause = await applyTool(store, secrets, run.id, agent.tools, action.tool, timeoutMs);
-        if (!pause) continue;
-        if (waitMode === "return") return store.runs.get(run.id);
-        const denied = await holdForDecision(store, run.id, pause.approvalId, pause.timeoutMs);
-        if (denied) return denied;
-        continue;
-      }
-    }
-
-    const comments = (await store.approvals.forRun(run.id)).map((item) => item.comment?.trim()).filter((item): item is string => Boolean(item));
-    const prompt = comments.length ? `${run.input}\n\nApprover comment: ${comments.join(" ")}` : run.input;
-
+    const approvals = await store.approvals.forRun(run.id);
+    const messages = await history(store, run, approvals);
     const started = new Date();
     const startedMs = Date.now();
     try {
@@ -118,16 +111,19 @@ async function runLoop(runId: string, deps: ExecuteDeps, span: Span): Promise<Ru
       let text = "";
       let tokensIn = 0;
       let tokensOut = 0;
+      let calls: ToolRequest[] = [];
       try {
         const result = await generateText({
           model,
           system: agent.instructions,
-          prompt,
+          messages,
           maxOutputTokens: MAX_OUTPUT_TOKENS,
+          ...(Object.keys(tools).length > 0 ? { tools } : {}),
         });
         text = result.text;
         tokensIn = result.usage.inputTokens ?? 0;
         tokensOut = result.usage.outputTokens ?? 0;
+        calls = result.toolCalls.map((call) => ({ toolCallId: call.toolCallId, toolName: call.toolName, input: call.input }));
       } finally {
         llmSpan.end();
       }
@@ -145,19 +141,32 @@ async function runLoop(runId: string, deps: ExecuteDeps, span: Span): Promise<Ru
         startedAt: started,
         endedAt: ended,
       });
-      // A granted read already ran above. This model reply closes the run.
       const spent = sumStepCosts(await store.runs.steps(run.id));
-      const over = spent > agent.limits.maxUsdPerRun + 1e-9;
       run = await store.runs.update(run.id, {
-        status: over ? "budget_exceeded" : "succeeded",
-        output: text,
-        endedAt: ended,
         costUsd: spent,
         tokensIn: run.tokensIn + tokensIn,
         tokensOut: run.tokensOut + tokensOut,
-        error: over ? "Run cap exceeded after the model call" : undefined,
       });
-      return run;
+      const over = spent > agent.limits.maxUsdPerRun + 1e-9;
+      if (calls.length === 0 || over) {
+        return store.runs.update(run.id, {
+          status: over ? "budget_exceeded" : "succeeded",
+          output: text,
+          endedAt: ended,
+          error: over ? "Run cap exceeded after the model call" : undefined,
+        });
+      }
+
+      for (const call of calls) {
+        const outcome = await settleToolCall(store, secrets, run.id, agent.tools, call, timeoutMs);
+        if (outcome !== "waiting") continue;
+        if (waitMode === "return") return store.runs.get(run.id);
+        const pending = (await store.approvals.forRun(run.id)).find((item) => item.status === "pending");
+        if (!pending) continue;
+        const denied = await holdForDecision(store, run.id, pending.id, pending.expiresAt.getTime() - Date.now());
+        if (denied) return denied;
+        await executeApprovedTools(store, secrets, run.id, agent.tools);
+      }
     } catch (error) {
       const message = error instanceof Error ? error.message : "Model call failed";
       const ended = new Date();
@@ -175,76 +184,193 @@ async function runLoop(runId: string, deps: ExecuteDeps, span: Span): Promise<Ru
   return fail(store, run.id, "Step limit reached before a final answer");
 }
 
-async function demoSteps(store: Store, runId: string): Promise<DemoStep[]> {
-  const steps = await store.runs.steps(runId);
-  const approvals = await store.approvals.forRun(runId);
-  return steps.map((step) => stepToDemo(step, approvals));
+interface ToolRequest {
+  toolCallId: string;
+  toolName: string;
+  input: unknown;
 }
 
-function stepToDemo(step: Step, approvals: { id: string; tool: string; status: string }[]): DemoStep {
-  if (step.kind === "tool") return { kind: "tool", tool: step.call.tool };
-  if (step.kind === "approval") {
-    const approval = approvals.find((item) => item.id === step.approvalId);
-    return { kind: "approval", tool: approval?.tool, status: approval?.status ?? "pending" };
+function toolsFor(grants: ToolGrant[]): ToolSet {
+  const tools: ToolSet = {};
+  for (const grant of grants) {
+    if (grant.connectorId !== MOCK_CONNECTOR_ID || tools[grant.tool]) continue;
+    const spec = MOCK_CONNECTOR.tools.find((item) => item.name === grant.tool);
+    tools[grant.tool] = tool({
+      description: spec?.description ?? grant.tool,
+      inputSchema: jsonSchema(schemaFor(grant.tool)),
+    });
   }
-  if (step.kind === "llm") return { kind: "llm" };
-  return { kind: "other" };
+  return tools;
 }
 
-async function applyTool(
+function schemaFor(name: string): Record<string, unknown> {
+  if (name === "send_note") {
+    return {
+      type: "object",
+      properties: { to: { type: "string" }, body: { type: "string" } },
+      additionalProperties: true,
+    };
+  }
+  return {
+    type: "object",
+    properties: { id: { type: "string" } },
+    additionalProperties: true,
+  };
+}
+
+function idempotencyKey(runId: string, toolName: string): string {
+  return `${runId}:${toolName}`;
+}
+
+async function history(store: Store, run: Run, approvals: Approval[]): Promise<ModelMessage[]> {
+  const comments = approvals.map((item) => item.comment?.trim()).filter((item): item is string => Boolean(item));
+  const prompt = comments.length ? `${run.input}\n\nApprover comment: ${comments.join(" ")}` : run.input;
+  const messages: ModelMessage[] = [{ role: "user", content: prompt }];
+  for (const step of await store.runs.steps(run.id)) {
+    if (step.kind !== "tool") continue;
+    const id = step.call.idempotencyKey;
+    messages.push({
+      role: "assistant",
+      content: [{ type: "tool-call", toolCallId: id, toolName: step.call.tool, input: step.call.args }],
+    });
+    messages.push({
+      role: "tool",
+      content: [
+        {
+          type: "tool-result",
+          toolCallId: id,
+          toolName: step.call.tool,
+          output: { type: "text", value: plainText(step.call) },
+        },
+      ],
+    });
+  }
+  return messages;
+}
+
+async function settleToolCall(
   store: Store,
   secrets: SecretStore | undefined,
   runId: string,
-  grants: { connectorId: string; tool: string }[],
-  tool: string,
+  grants: ToolGrant[],
+  call: ToolRequest,
   timeoutMs: number,
-): Promise<{ approvalId: string; timeoutMs: number } | null> {
-  const now = new Date();
-  const args = DEMO_ARGS[tool] ?? {};
-  const approved = (await store.approvals.forRun(runId)).some((item) => item.tool === tool && item.status === "approved");
-  const decision = gateTool({ grants, connectorId: MOCK_CONNECTOR_ID, tool, effect: toolEffect(tool), approved });
+): Promise<"recorded" | "waiting"> {
+  if (await toolStep(store, runId, call.toolName)) return "recorded";
+  const args = callArgs(call.input);
+  const approved = (await store.approvals.forRun(runId)).some((item) => item.tool === call.toolName && item.status === "approved");
+  const decision = gateTool({
+    grants,
+    connectorId: MOCK_CONNECTOR_ID,
+    tool: call.toolName,
+    effect: toolEffect(call.toolName),
+    approved,
+  });
   if (decision === "deny") {
-    await store.runs.appendStep(runId, {
-      kind: "tool",
-      call: { connectorId: MOCK_CONNECTOR_ID, tool, args, error: "Not granted to this agent", ms: 0, idempotencyKey: `${runId}:${tool}` },
-      startedAt: now,
-      endedAt: now,
-    });
-    return null;
+    await recordTool(store, secrets, runId, call.toolName, args, { error: NOT_GRANTED }, 0);
+    return "recorded";
   }
   if (decision === "needs_approval") {
+    const existing = (await store.approvals.forRun(runId)).find((item) => item.tool === call.toolName && item.status === "pending");
+    if (existing) {
+      await store.runs.update(runId, { status: "waiting_approval" });
+      return "waiting";
+    }
+    const now = new Date();
     const approval = await store.approvals.create({
       runId,
       stepId: "",
       connectorId: MOCK_CONNECTOR_ID,
-      tool,
+      tool: call.toolName,
       args,
-      reason: `${toolEffect(tool)} needs approval`,
+      reason: `${toolEffect(call.toolName)} needs approval`,
       expiresAt: new Date(Date.now() + timeoutMs),
     });
     await store.runs.appendStep(runId, { kind: "approval", approvalId: approval.id, startedAt: now, endedAt: now });
     await store.runs.update(runId, { status: "waiting_approval" });
-    return { approvalId: approval.id, timeoutMs };
+    return "waiting";
   }
+  await executeGrantedTool(store, secrets, runId, call.toolName, args);
+  return "recorded";
+}
+
+/** Runs a write that was approved and not yet executed. The idempotency key blocks a second call. */
+async function executeApprovedTools(store: Store, secrets: SecretStore | undefined, runId: string, grants: ToolGrant[]): Promise<void> {
+  for (const approval of await store.approvals.forRun(runId)) {
+    if (approval.status !== "approved") continue;
+    if (await toolStep(store, runId, approval.tool)) continue;
+    const decision = gateTool({
+      grants,
+      connectorId: approval.connectorId || MOCK_CONNECTOR_ID,
+      tool: approval.tool,
+      effect: toolEffect(approval.tool),
+      approved: true,
+    });
+    if (decision !== "allow") continue;
+    await executeGrantedTool(store, secrets, runId, approval.tool, approval.args);
+  }
+}
+
+async function toolStep(store: Store, runId: string, toolName: string): Promise<boolean> {
+  const key = idempotencyKey(runId, toolName);
+  const steps = await store.runs.steps(runId);
+  return steps.some((step) => step.kind === "tool" && step.call.idempotencyKey === key);
+}
+
+async function executeGrantedTool(store: Store, secrets: SecretStore | undefined, runId: string, toolName: string, args: unknown): Promise<void> {
+  if (await toolStep(store, runId, toolName)) return;
+  const started = Date.now();
+  const raw = callMockTool(toolName);
+  await recordTool(store, secrets, runId, toolName, args, raw, Date.now() - started);
+}
+
+async function recordTool(
+  store: Store,
+  secrets: SecretStore | undefined,
+  runId: string,
+  toolName: string,
+  args: unknown,
+  raw: { result?: unknown; error?: string },
+  ms: number,
+): Promise<void> {
+  if (await toolStep(store, runId, toolName)) return;
   const connector = await store.connectors.get(MOCK_CONNECTOR_ID);
   const secret = connector?.authSecret && secrets ? await secrets.get(connector.authSecret) : null;
-  const raw = callMockTool(tool);
   const safe = redactSecret(raw, secret);
+  const now = new Date();
   await store.runs.appendStep(runId, {
     kind: "tool",
     call: {
       connectorId: MOCK_CONNECTOR_ID,
-      tool,
+      tool: toolName,
       args: redactSecret(args, secret),
       result: safe.result,
       error: safe.error,
-      ms: 1,
-      idempotencyKey: `${runId}:${tool}`,
+      ms,
+      idempotencyKey: idempotencyKey(runId, toolName),
     },
     startedAt: now,
     endedAt: now,
   });
-  return null;
+}
+
+function callArgs(input: unknown): unknown {
+  if (input && typeof input === "object") return input;
+  if (typeof input === "string") {
+    try {
+      const parsed = JSON.parse(input) as unknown;
+      if (parsed && typeof parsed === "object") return parsed;
+    } catch {
+      return { raw: input };
+    }
+  }
+  return {};
+}
+
+function plainText(call: ToolCall): string {
+  if (call.error) return call.error;
+  if (typeof call.result === "string") return call.result;
+  return JSON.stringify(call.result ?? null);
 }
 
 async function holdForDecision(store: Store, runId: string, approvalId: string, timeoutMs: number): Promise<Run | null> {

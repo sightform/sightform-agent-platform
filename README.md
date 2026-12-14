@@ -97,7 +97,7 @@ The audit script is the one shipped with the UI kit. It needs the app running an
 | `MODEL_PROVIDER` | `llamacpp` | `llamacpp` (default), `mock` (tests), `openai-compat`, `azure`, or `gemini`. |
 | `MODEL_NAME` | `mock-small` | Model id for mock, OpenAI-compatible, and Azure. llamacpp uses `LLAMACPP_MODEL`. Gemini lists its own ids. |
 | `MODEL_BASE_URL` | `https://api.openai.com/v1` | OpenAI-compatible and Azure base URL. Not used by llamacpp. |
-| `LLAMACPP_BASE_URL` | `http://host.docker.internal:8090/v1` | llama-server OpenAI base. No API key. |
+| `LLAMACPP_BASE_URL` | `http://host.docker.internal:8090/v1` | OpenAI-compatible base for llama-server, LM Studio (`:1234/v1`), or Ollama (`:11434/v1`). No API key. llama-server needs `--jinja`. |
 | `LLAMACPP_MODEL` | empty | Optional. Empty reads the first id from `GET /v1/models`. Set it for a router or multi-model server. |
 | `RUN_ENGINE` | `inline` | `inline` or `inngest`. |
 | `INNGEST_EVENT_KEY` | dev hex | Event key. Even-length hex. Replace before a real deploy. |
@@ -119,6 +119,8 @@ The audit script is the one shipped with the UI kit. It needs the app running an
 The default provider is `llamacpp`. It calls a [llama.cpp](https://github.com/ggml-org/llama.cpp) `llama-server` on the OpenAI-compatible API (`/v1/chat/completions` and `/v1/models`). There is no API key. The client sends a dummy bearer token because the SDK wants a string. llama-server ignores it.
 
 `LLAMACPP_BASE_URL` defaults to `http://host.docker.internal:8090/v1`. Port 8090 is what [TheHoff10/llama-cpp-unraid](https://github.com/TheHoff10/llama-cpp-unraid) exposes (`EXPOSE 8090`, and the run example uses `--port 8090`). That image does not change the API path and does not set `--alias`. Stock `llama-server` listens on 8080. Use 8080 in `LLAMACPP_BASE_URL` only when you are running stock defaults. Compose sets `extra_hosts: host.docker.internal:host-gateway` so the name resolves on Linux. For `pnpm dev` on the host, set `LLAMACPP_BASE_URL=http://127.0.0.1:8090/v1`.
+
+Start `llama-server` with `--jinja` and a chat template that can emit tool calls. Llama 3.1, Qwen, and Hermes templates do. Without `--jinja`, a tool call comes back as plain text and the run treats it as the final answer. The same base URL works for other OpenAI-compatible local servers: LM Studio at `http://127.0.0.1:1234/v1`, and Ollama at `http://127.0.0.1:11434/v1`. From Compose, use `host.docker.internal` and the server's port instead of `127.0.0.1`.
 
 Leave `LLAMACPP_MODEL` empty. The app then uses the first id from `GET /v1/models`. With `-m /models/your-model.gguf` and no `--alias`, that id is the GGUF file name. Agents seeded at boot store `local` until a run resolves the live id.
 
@@ -142,7 +144,7 @@ Tests and Playwright set `MODEL_PROVIDER=mock`, so the suite never needs a live 
 
 Code lives in `apps/web/src/seams`. The agent runtime (`src/runtime/execute.ts`) does not import a vendor SDK.
 
-1. **ModelProvider** (`model.ts`). `llamacpp` is a thin wrapper on the OpenAI-compatible client (`LLAMACPP_BASE_URL`, dummy key, optional `LLAMACPP_MODEL`). `mock` returns a fixed answer and token counts. `openai-compat` uses the same client with `MODEL_BASE_URL` and `model/api-key`. `azure` uses that client with `AZURE_OPENAI_BASE_URL`. `gemini` uses the AI SDK Google client and the same secret ref. `price()` is a hand-set table, not a live feed. Local llama.cpp is priced at $0.
+1. **ModelProvider** (`model.ts`). `llamacpp` is a thin wrapper on the OpenAI-compatible client (`LLAMACPP_BASE_URL`, dummy key, optional `LLAMACPP_MODEL`). `mock` emits lookup_note, delete_note, then send_note when tools are offered, and a fixed answer after that. `openai-compat` uses the same client with `MODEL_BASE_URL` and `model/api-key`. `azure` uses that client with `AZURE_OPENAI_BASE_URL`. `gemini` uses the AI SDK Google client and the same secret ref. The runtime passes granted tools into `generateText` for every provider. `price()` is a hand-set table, not a live feed. Local llama.cpp is priced at $0.
 2. **AuthProvider** (`auth.ts`). Local email and password. The cookie holds a user id. The role is read from the Store on every request. Mounted at `/api/auth/*`.
 3. **Store** (`store.ts`, adapter in `src/db/postgres-store.ts`). Repository interface. Drizzle and row types stay inside the adapter. v0 is Postgres only: a bundled container or any Postgres URL. PGlite is the no-Docker path and speaks the same schema.
 4. **SecretStore** (`secrets.ts`). `env` maps `model/api-key` to `MODEL_API_KEY`, `connector/mock` to `MOCK_CONNECTOR_SECRET`, and `webhook/signing` to `WEBHOOK_SIGNING_SECRET`. `vault` reads HashiCorp KV v2 at `VAULT_ADDR` (`secret/data/<ref>`, field `value`) with `VAULT_TOKEN`. Callers pass a `{ key }` ref. The UI shows set or not set, never the value. The gateway reads the connector secret at call time and strips the value if it would otherwise land in a step.
