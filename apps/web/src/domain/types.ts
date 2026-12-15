@@ -194,9 +194,10 @@ export interface ToolCall {
   result?: unknown;
   error?: string;
   ms: number;
-  idempotencyKey: string;
-  /** Set when the result came from an external connector and must be fenced. */
-  untrusted?: boolean;
+      idempotencyKey: string;
+      /** Set when the result came from an external connector and must be fenced. */
+      untrusted?: boolean;
+      retries?: number;
 }
 
 export type Step =
@@ -210,6 +211,9 @@ export type Step =
       tokensOut: number;
       costUsd: number;
       text: string;
+      /** Prompt sent to the model. Redacted before it is stored. */
+      input?: string;
+      retries?: number;
       ms: number;
       startedAt: Date;
       endedAt: Date;

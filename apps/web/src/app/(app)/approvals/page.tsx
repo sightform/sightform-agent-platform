@@ -66,7 +66,7 @@ export default async function ApprovalsPage({ searchParams }: { searchParams: Pr
             <p className="min-w-0 break-all font-num text-[13px] text-lg-body">{JSON.stringify(approval.args)}</p>
             <p className="text-[14px] text-lg-body">{approval.reason}</p>
             <p className="min-w-0 break-words text-[12px] text-lg-muted">
-              Requested {formatWhen(approval.createdAt)} · expires {formatWhen(approval.expiresAt)}
+              Requested {formatWhen(approval.createdAt)} · expires {formatWhen(approval.expiresAt)} · approver —
             </p>
             <p>
               <Link href={`/runs/${approval.runId}`} className="text-[13px] underline-offset-2 hover:underline">
@@ -105,9 +105,9 @@ export default async function ApprovalsPage({ searchParams }: { searchParams: Pr
               {agentName} · {approval.tool} · {approval.status}
             </p>
             <p className="text-[12px] text-lg-muted">
-              {emailById.get(approval.decidedBy ?? "") ?? approval.decidedBy ?? "—"}
-              {approval.comment ? ` · ${approval.comment}` : ""}
+              Approver {emailById.get(approval.decidedBy ?? "") ?? approval.decidedBy ?? "—"} · expires {formatWhen(approval.expiresAt)}
             </p>
+            {approval.comment ? <p className="text-[13px] text-lg-body">Comment: {approval.comment}</p> : null}
             <Link href={`/runs/${approval.runId}`} className="text-[13px] underline-offset-2 hover:underline">
               Open run
             </Link>

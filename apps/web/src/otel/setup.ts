@@ -9,6 +9,8 @@ import {
   type SpanProcessor,
 } from "@opentelemetry/sdk-trace-base";
 import { NodeTracerProvider } from "@opentelemetry/sdk-trace-node";
+import { installRedactingConsole, noteEnvSecrets } from "@/gateway/redact";
+import { RedactingSpanProcessor } from "@/otel/redact-spans";
 
 let started = false;
 
@@ -16,7 +18,9 @@ let started = false;
 export function startTelemetry(): void {
   if (started || process.env.OTEL_SDK_DISABLED === "1") return;
   started = true;
-  const processors: SpanProcessor[] = [];
+  noteEnvSecrets();
+  installRedactingConsole();
+  const processors: SpanProcessor[] = [new RedactingSpanProcessor()];
   if (process.env.OTEL_EXPORTER_OTLP_ENDPOINT || process.env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT) {
     processors.push(new BatchSpanProcessor(new OTLPTraceExporter()));
   }

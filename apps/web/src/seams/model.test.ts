@@ -7,6 +7,7 @@ import {
   llamaCppBaseUrl,
   MOCK_TEXT,
   mockTurn,
+  builderModels,
   readModelList,
 } from "./model";
 
@@ -19,6 +20,15 @@ describe("ModelProvider", () => {
     const model = await models.getModel({ provider: "mock", model: "mock-small" });
     expect(typeof model === "string" ? model : model.modelId).toBe("mock-small");
     expect(MOCK_TEXT.length).toBeGreaterThan(0);
+  });
+
+  it("keeps mock in the builder list after the agent model changes", () => {
+    const listed = [{ provider: "llamacpp", model: "local" }];
+    const options = builderModels(listed, { provider: "llamacpp", model: "local" });
+    expect(options).toEqual([
+      { provider: "llamacpp", model: "local" },
+      { provider: "mock", model: "mock-small" },
+    ]);
   });
 
   it("emits the demo tool calls, then text once each tool has a result", () => {

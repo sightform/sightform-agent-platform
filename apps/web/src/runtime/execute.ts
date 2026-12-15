@@ -6,7 +6,6 @@ import {
   APPROVAL_TIMEOUT_MESSAGE,
   PAUSE_ALL_MESSAGE,
   type AgentVersion,
-  type Approval,
   type Connector,
   type ConnectorTool,
   type Run,
@@ -14,12 +13,11 @@ import {
   type ToolGrant,
 } from "@/domain/types";
 import {
-  approvalReason,
+  explainApproval,
   effectiveHints,
   forcesApprovalWhenTainted,
   gateTool,
   isExternalConnector,
-  redactSecret,
   taintSourceLabel,
   toolEffect,
   WEBHOOK_TAINT_SOURCE,
@@ -44,6 +42,8 @@ export interface ExecuteDeps {
   /** `return` lets Inngest waitForEvent hold the run. `poll` waits in this process. */
   wait?: "return" | "poll";
   timeoutMs?: number;
+  /** Inngest attempt number. Zero for the inline engine. */
+  attempt?: number;
 }
 
 /**
@@ -133,8 +133,7 @@ async function runLoop(runId: string, deps: ExecuteDeps, span: Span): Promise<Ru
     }
     await executeApprovedTools(store, secrets, run.id, snapshot, connectors);
 
-    const approvals = await store.approvals.forRun(run.id);
-    const messages = await history(store, run, approvals);
+    const messages = await history(store, run);
     const started = new Date();
     const startedMs = Date.now();
     try {
@@ -170,6 +169,8 @@ async function runLoop(runId: string, deps: ExecuteDeps, span: Span): Promise<Ru
         tokensOut,
         costUsd: stepCost,
         text,
+        input: JSON.stringify(messages),
+        retries: deps.attempt ?? 0,
         ms: ended.getTime() - startedMs,
         startedAt: started,
         endedAt: ended,
@@ -280,12 +281,10 @@ function idempotencyKey(runId: string, toolCallId: string): string {
   return `${runId}:${toolCallId}`;
 }
 
-async function history(store: Store, run: Run, approvals: Approval[]): Promise<ModelMessage[]> {
+async function history(store: Store, run: Run): Promise<ModelMessage[]> {
   const current = (await store.runs.get(run.id)) ?? run;
-  const comments = approvals.map((item) => item.comment?.trim()).filter((item): item is string => Boolean(item));
   const nonce = current.untrustedNonce ?? "";
-  const body = current.trigger === "webhook" && nonce ? fenceUntrusted(current.input, WEBHOOK_TAINT_SOURCE, nonce) : current.input;
-  const prompt = comments.length ? `${body}\n\nApprover comment: ${comments.join(" ")}` : body;
+  const prompt = current.trigger === "webhook" && nonce ? fenceUntrusted(current.input, WEBHOOK_TAINT_SOURCE, nonce) : current.input;
   const messages: ModelMessage[] = [{ role: "user", content: prompt }];
   const connectors = await store.connectors.list();
   for (const step of await store.runs.steps(run.id)) {
@@ -364,7 +363,17 @@ async function settleToolCall(
       connectorId: resolved.connectorId,
       tool: resolved.tool,
       args,
-      reason: approvalReason(toolEffect(resolved.tool), current?.taintSources ?? []),
+      reason: explainApproval({
+        grants: snapshot.tools,
+        connectorId: resolved.connectorId,
+        tool: resolved.tool,
+        effect: toolEffect(resolved.tool),
+        policy: snapshot.approval,
+        hints: spec ? effectiveHints(spec) : undefined,
+        tainted: current?.tainted === true,
+        writeCapable: forcesApprovalWhenTainted(connector, resolved.tool, spec),
+        taintSources: current?.taintSources,
+      }),
       expiresAt: new Date(Date.now() + timeoutMs),
     });
     await store.runs.appendStep(runId, { kind: "approval", approvalId: approval.id, toolCallId: call.toolCallId, startedAt: now, endedAt: now });
@@ -498,17 +507,16 @@ async function recordTool(
 ): Promise<void> {
   if (await hasToolKey(store, runId, key)) return;
   const connector = connectors.find((item) => item.id === resolved.connectorId) ?? (await store.connectors.get(resolved.connectorId));
-  const secret = connector ? await readSecret(secrets, connector) : null;
-  const safe = redactSecret(raw, secret);
+  if (connector) await readSecret(secrets, connector);
   const now = new Date();
   await store.runs.appendStep(runId, {
     kind: "tool",
     call: {
       connectorId: resolved.connectorId,
       tool: resolved.tool,
-      args: redactSecret(args, secret),
-      result: safe.result,
-      error: safe.error,
+      args,
+      result: raw.result,
+      error: raw.error,
       ms,
       idempotencyKey: key,
       untrusted: untrusted || undefined,

@@ -11,6 +11,7 @@ import { DEFAULT_APPROVAL } from "@/domain/types";
 import type { Agent, AgentVersion, Approval, Connector, Org, Role, Run, RunStatus, RunTrigger, SettingsChange, Step, StepDraft, User } from "@/domain/types";
 import type { NewAgent, NewRun, RunPatch, Store } from "@/seams/store";
 import { SCHEMA_SQL, agentVersionsTable, agentsTable, approvalsTable, connectorsTable, orgTable, runsTable, secretBlobsTable, settingsChangesTable, stepsTable, usersTable, webhookReceiptsTable } from "./schema";
+import { redactValue } from "@/gateway/redact";
 import { snapshotAgent } from "./version-snapshot";
 
 type DB = NodePgDatabase<typeof import("./schema")>;
@@ -250,7 +251,7 @@ function buildStore(db: DB): Store {
       async update(id, patch: RunPatch) {
         const current = await this.get(id);
         if (!current) throw new Error(`Run ${id} not found`);
-        const next = apply(current, patch);
+        const next = apply(current, redactValue(patch));
         await db
           .update(runsTable)
           .set({
@@ -271,6 +272,7 @@ function buildStore(db: DB): Store {
         return next;
       },
       async appendStep(runId, draft) {
+        const safe = redactValue(draft);
         const existing = await db.select({ idx: stepsTable.idx }).from(stepsTable).where(eq(stepsTable.runId, runId));
         const idx = existing.length;
         const row = {
@@ -278,7 +280,7 @@ function buildStore(db: DB): Store {
           runId,
           idx,
           kind: draft.kind,
-          payload: payloadOf(draft),
+          payload: payloadOf(safe),
           startedAt: draft.startedAt,
           endedAt: draft.endedAt,
         };
@@ -650,7 +652,16 @@ function apply(run: Run, patch: RunPatch): Run {
 
 function payloadOf(draft: StepDraft): Record<string, unknown> {
   if (draft.kind === "llm") {
-    return { model: draft.model, tokensIn: draft.tokensIn, tokensOut: draft.tokensOut, costUsd: draft.costUsd, text: draft.text, ms: draft.ms };
+    return {
+      model: draft.model,
+      tokensIn: draft.tokensIn,
+      tokensOut: draft.tokensOut,
+      costUsd: draft.costUsd,
+      text: draft.text,
+      input: draft.input,
+      retries: draft.retries,
+      ms: draft.ms,
+    };
   }
   if (draft.kind === "tool") return { call: draft.call };
   if (draft.kind === "approval") return { approvalId: draft.approvalId, toolCallId: draft.toolCallId };

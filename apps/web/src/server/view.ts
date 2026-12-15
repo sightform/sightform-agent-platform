@@ -20,6 +20,7 @@ export interface RunView {
     tainted: boolean;
     taintSources: string[];
     isTest: boolean;
+    traceHref: string | null;
   };
   steps: Array<{
     id: string;
@@ -35,6 +36,13 @@ export interface RunView {
     tool?: string;
     approvalId?: string;
     detail?: string;
+    input?: string;
+    output?: string;
+    args?: string;
+    result?: string;
+    error?: string;
+    retries?: number;
+    idempotencyKey?: string;
   }>;
   pendingApproval: {
     id: string;
@@ -44,7 +52,13 @@ export interface RunView {
   } | null;
 }
 
-export function toRunView(run: Run, steps: Step[], agentName: string, approvals: Approval[] = []): RunView {
+export function traceHref(endpoint: string | undefined, traceId: string): string | null {
+  const base = endpoint?.trim().replace(/\/$/, "");
+  if (!base || !traceId) return null;
+  return `${base}/traces/${traceId}`;
+}
+
+export function toRunView(run: Run, steps: Step[], agentName: string, approvals: Approval[] = [], otlpEndpoint?: string): RunView {
   const pending = approvals.find((item) => item.status === "pending") ?? null;
   return {
     agentName,
@@ -66,6 +80,7 @@ export function toRunView(run: Run, steps: Step[], agentName: string, approvals:
       tainted: run.tainted === true,
       taintSources: run.taintSources ?? [],
       isTest: run.isTest === true,
+      traceHref: traceHref(otlpEndpoint, run.traceId),
     },
     pendingApproval: pending
       ? { id: pending.id, tool: pending.tool, reason: pending.reason, args: JSON.stringify(pending.args) }
@@ -82,14 +97,29 @@ export function toRunView(run: Run, steps: Step[], agentName: string, approvals:
           costUsd: step.costUsd,
           ms: step.ms,
           model: `${step.model.provider}/${step.model.model}`,
+          input: step.input,
+          output: step.text,
+          retries: step.retries ?? 0,
         };
       }
       if (step.kind === "error") {
-        return { id: step.id, idx: step.idx, kind: step.kind, message: step.message, ms: step.ms };
+        return { id: step.id, idx: step.idx, kind: step.kind, message: step.message, ms: step.ms, error: step.message, retries: 0 };
       }
       if (step.kind === "tool") {
-        const detail = step.call.error ?? (step.call.result === undefined ? "" : JSON.stringify(step.call.result));
-        return { id: step.id, idx: step.idx, kind: step.kind, tool: step.call.tool, ms: step.call.ms, detail };
+        const detail = step.call.error ?? (step.call.result === undefined ? "" : typeof step.call.result === "string" ? step.call.result : JSON.stringify(step.call.result));
+        return {
+          id: step.id,
+          idx: step.idx,
+          kind: step.kind,
+          tool: step.call.tool,
+          ms: step.call.ms,
+          detail,
+          args: JSON.stringify(step.call.args ?? {}),
+          result: step.call.result === undefined ? undefined : typeof step.call.result === "string" ? step.call.result : JSON.stringify(step.call.result),
+          error: step.call.error,
+          retries: step.call.retries ?? 0,
+          idempotencyKey: step.call.idempotencyKey,
+        };
       }
       const approval = approvals.find((item) => item.id === step.approvalId);
       return {

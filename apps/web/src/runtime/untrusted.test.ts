@@ -92,7 +92,7 @@ describe("tainted runs", () => {
     expect(nonce).toMatch(/^[0-9a-f]{32}$/);
     expect(blob.match(new RegExp(`</untrusted_data id=\\\\"${nonce}\\\\">`, "g"))).toHaveLength(1);
     const approval = (await store.approvals.list()).find((item) => item.runId === run.id);
-    expect(approval?.reason).toBe("Run contains outside content from: DeepWiki/ask. send needs approval");
+    expect(approval?.reason).toBe("Taint: outside content from DeepWiki/ask forces approval for this write-capable call");
     expect(approval?.args).toEqual({ to: "a@example.com", body: "hi" });
   });
 
@@ -154,7 +154,7 @@ describe("tainted runs", () => {
     expect(blob).toContain("&lt;/untrusted_data");
     expect(blob).not.toContain('</untrusted_data id=\\"deadbeef\\"');
     const approval = (await store.approvals.list()).find((item) => item.runId === run.id);
-    expect(approval?.reason).toContain("Run contains outside content from: webhook/payload");
+    expect(approval?.reason).toContain("Taint: outside content from webhook/payload");
     expect(approval?.args).toEqual({ to: "a@example.com", body: "hi" });
   });
 });

@@ -1,5 +1,6 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
 import type { SecretRef } from "@/domain/types";
+import { noteEnvSecrets, noteSecret } from "@/gateway/redact";
 
 /**
  * Seam 4. The rest of the app only ever holds a SecretRef.
@@ -43,6 +44,7 @@ export function createVaultSecretStore(env: Record<string, string | undefined>, 
   return {
     id: "vault",
     async set(ref, value) {
+      noteSecret(value);
       const response = await fetchImpl(`${addr}/v1/secret/data/${ref.key}`, {
         method: "POST",
         headers: { "X-Vault-Token": token, "content-type": "application/json" },
@@ -59,6 +61,7 @@ export function createVaultSecretStore(env: Record<string, string | undefined>, 
       const body = (await response.json()) as { data?: { data?: { value?: unknown } } };
       const value = body.data?.data?.value;
       if (typeof value !== "string" || !value) throw new Error(`Secret "${ref.key}" is not set`);
+      noteSecret(value);
       return value;
     },
     async exists(ref) {
@@ -73,22 +76,31 @@ export function createVaultSecretStore(env: Record<string, string | undefined>, 
 }
 
 export function createEnvSecretStore(env: Record<string, string | undefined> = process.env): SecretStore {
+  noteEnvSecrets(env);
   const overlay = new Map<string, string>();
   return {
     id: "env",
     async set(ref, value) {
+      noteSecret(value);
       overlay.set(ref.key, value);
     },
     async delete(ref) {
       overlay.delete(ref.key);
     },
     async get(ref) {
-      if (overlay.has(ref.key)) return overlay.get(ref.key) ?? "";
+      if (overlay.has(ref.key)) {
+        const stored = overlay.get(ref.key) ?? "";
+        noteSecret(stored);
+        return stored;
+      }
       const names = envNames(ref.key);
       if (names.length === 0) throw new Error(`Unknown secret ref "${ref.key}"`);
       for (const name of names) {
         const value = env[name];
-        if (value) return value;
+        if (value) {
+          noteSecret(value);
+          return value;
+        }
       }
       throw new Error(`Secret "${ref.key}" is not set`);
     },
@@ -111,7 +123,11 @@ export function createDurableSecretStore(inner: SecretStore, blobs: SecretBlobSt
     id: inner.id,
     async get(ref) {
       const cipher = await blobs.read(ref.key);
-      if (cipher) return decryptSecret(cipher, keyMaterial);
+      if (cipher) {
+        const plain = decryptSecret(cipher, keyMaterial);
+        noteSecret(plain);
+        return plain;
+      }
       return inner.get(ref);
     },
     async exists(ref) {
@@ -119,6 +135,7 @@ export function createDurableSecretStore(inner: SecretStore, blobs: SecretBlobSt
       return inner.exists(ref);
     },
     async set(ref, value) {
+      noteSecret(value);
       await blobs.write(ref.key, encryptSecret(value, keyMaterial));
     },
     async delete(ref) {

@@ -68,8 +68,16 @@ test("login, use the rail, create an agent, run it, and sign out", async ({ page
   await page.getByLabel("Model").selectOption({ index: 0 });
   await page.getByRole("button", { name: "Activate" }).click();
   await expect(page.getByRole("heading", { name: invoiceName })).toBeVisible();
+  await expect(page.getByLabel("Trigger")).toBeVisible();
+  await expect(page.getByLabel("Model").locator("option", { hasText: "mock/" })).toHaveCount(1);
+  await expect(page.getByText(/of \$/)).toBeVisible();
   await page.getByRole("button", { name: "Run" }).click();
   await expect(page.getByRole("listitem").getByText("Draft ready")).toBeVisible({ timeout: 20_000 });
+  await page.getByRole("button", { name: /llm/ }).first().click();
+  const inspector = page.getByRole("complementary", { name: "Step inspector" });
+  await expect(inspector).toBeVisible();
+  await expect(inspector.getByText(/Trace id/)).toBeVisible();
+  await expect(inspector.getByText("Retries")).toBeVisible();
   await expect(page.getByText("120 in").first()).toBeVisible();
   await expect(page.getByText("$0.0013").first()).toBeVisible();
 

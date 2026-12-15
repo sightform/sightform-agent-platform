@@ -5,6 +5,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { Bot, Inbox, ListTree, Plug, Settings } from "lucide-react";
 import { AppShell, Button, FeelProvider, Rail, RailItem } from "@sightform/ui";
+import { formatUsd } from "@/domain/cost";
 import type { Session } from "@/domain/types";
 
 /**
@@ -14,10 +15,16 @@ import type { Session } from "@/domain/types";
 export function Shell({
   user,
   orgName,
+  spendUsd = 0,
+  capUsd = 0,
+  pendingApprovals = 0,
   children,
 }: {
   user: Session | null;
   orgName: string;
+  spendUsd?: number;
+  capUsd?: number;
+  pendingApprovals?: number;
   children: React.ReactNode;
 }) {
   const path = usePathname();
@@ -64,9 +71,29 @@ export function Shell({
   return (
     <FeelProvider feel="tactile">
       <AppShell railPlacement="outside" persistRail rail={rail}>
+        <OrgStrip spendUsd={spendUsd} capUsd={capUsd} pendingApprovals={pendingApprovals} />
         {children}
       </AppShell>
     </FeelProvider>
+  );
+}
+
+function OrgStrip({ spendUsd, capUsd, pendingApprovals }: { spendUsd: number; capUsd: number; pendingApprovals: number }) {
+  const width = capUsd > 0 ? Math.min(100, Math.round((spendUsd / capUsd) * 100)) : 0;
+  return (
+    <div className="mb-4 flex flex-wrap items-center gap-4">
+      <div className="min-w-[12rem] flex-1">
+        <p className="font-num text-[12px] text-lg-muted">
+          {formatUsd(spendUsd)} of {formatUsd(capUsd)}
+        </p>
+        <div className="mt-1 h-1.5 overflow-hidden rounded-full bg-lg-hairline" aria-hidden="true">
+          <div className="h-full bg-lg-ink" style={{ width: `${width}%` }} />
+        </div>
+      </div>
+      <Link href="/approvals" className="font-num text-[12px] text-lg-ink underline-offset-2 hover:underline">
+        {pendingApprovals} pending
+      </Link>
+    </div>
   );
 }
 

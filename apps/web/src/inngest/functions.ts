@@ -4,10 +4,10 @@ import { inngest } from "./client";
 export const runAgent = inngest.createFunction(
   { id: "agent-run", retries: 2, concurrency: { limit: 8, key: "event.data.agentId" } },
   { event: "agent/run.requested" },
-  async ({ event, step }) => {
+  async ({ event, step, attempt }) => {
     const runId = String(event.data.runId ?? "");
     return settleApprovalWait({
-      checkpoint: await step.run("execute-0", () => runOnce(runId)),
+      checkpoint: await step.run("execute-0", () => runOnce(runId, attempt)),
       waitForEvent: async (approvalId, timeoutMs) => {
         const received = await step.waitForEvent(`approval-${approvalId}`, {
           event: "approval/decided",
@@ -17,15 +17,15 @@ export const runAgent = inngest.createFunction(
         return received?.data ?? null;
       },
       onDeny: (approvalId, reason) => step.run(`deny-${approvalId}`, () => denyFromEvent(runId, approvalId, reason)),
-      onResume: (approvalId) => step.run(`resume-${approvalId}`, () => runOnce(runId)),
+      onResume: (approvalId) => step.run(`resume-${approvalId}`, () => runOnce(runId, attempt)),
     });
   },
 );
 
-async function runOnce(runId: string): Promise<ApprovalCheckpoint> {
+async function runOnce(runId: string, attempt = 0): Promise<ApprovalCheckpoint> {
   const { executeAgentRun } = await import("@/runtime/execute");
   const { getStore } = await import("@/server/container");
-  const run = await executeAgentRun(runId, { wait: "return" });
+  const run = await executeAgentRun(runId, { wait: "return", attempt });
   const pending = (await (await getStore()).approvals.forRun(runId)).find((item) => item.status === "pending");
   return {
     status: run?.status ?? "missing",

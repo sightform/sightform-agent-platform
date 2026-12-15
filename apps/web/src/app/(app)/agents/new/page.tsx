@@ -7,7 +7,7 @@ import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import { createAgentAction } from "@/server/actions";
 import { getModels, getStore } from "@/server/container";
-import { readModelList, visibleModels } from "@/seams/model";
+import { builderModels, readModelList, visibleModels } from "@/seams/model";
 import { currentSession } from "@/server/session";
 
 export const dynamic = "force-dynamic";
@@ -19,7 +19,7 @@ export default async function NewAgentPage({ searchParams }: { searchParams: Pro
   const { error } = await searchParams;
   const store = await getStore();
   const [listed, org, connectors] = await Promise.all([readModelList(getModels()), store.org.get(), store.connectors.list()]);
-  const models = visibleModels(listed.models, org?.allowedModels);
+  const models = builderModels(visibleModels(listed.models, org?.allowedModels), undefined, process.env.MODEL_NAME || "mock-small");
   const cap = org?.defaultRunCapUsd ?? 1;
   const preferred = org?.defaultModel && models.some((model) => `${model.provider}/${model.model}` === org.defaultModel) ? org.defaultModel : "";
 

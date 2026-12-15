@@ -11,7 +11,9 @@ import type { RunView } from "@/server/view";
 
 export function RunLive({ initial, embedded = false }: { initial: RunView; embedded?: boolean }) {
   const [data, setData] = useState(initial);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
   const status = data.run.status;
+  const selected = data.steps.find((step) => step.id === selectedId) ?? null;
   const cost = sumStepCosts(data.steps);
 
   useEffect(() => {
@@ -64,18 +66,24 @@ export function RunLive({ initial, embedded = false }: { initial: RunView; embed
       <p className="sf-plate mt-2 whitespace-pre-wrap p-4 text-[14px] text-lg-body">{data.run.input}</p>
 
       <h2 className="mt-8 text-[18px] text-lg-ink">Timeline</h2>
-      <ol aria-live="polite" className="mt-3 grid gap-3">
+      <div className={selected ? "mt-3 grid gap-3 lg:grid-cols-[minmax(0,1fr)_320px]" : "mt-3"}>
+      <ol aria-live="polite" className="grid gap-3">
         {data.steps.length === 0 ? (
           <li className="sf-plate p-4 text-[14px] text-lg-muted">Waiting for the first step.</li>
         ) : (
           data.steps.map((step) => (
             <li key={step.id} className="sf-plate p-4">
               <div className="flex flex-wrap items-baseline justify-between gap-2">
-                <p className="font-num text-[12px] uppercase tracking-wide text-lg-muted">
+                <button
+                  type="button"
+                  className="font-num text-left text-[12px] uppercase tracking-wide text-lg-muted"
+                  aria-pressed={selectedId === step.id}
+                  onClick={() => setSelectedId((current) => (current === step.id ? null : step.id))}
+                >
                   {step.idx + 1} {step.kind}
                   {step.model ? ` · ${step.model}` : ""}
                   {step.tool ? ` · ${step.tool}` : ""}
-                </p>
+                </button>
                 <p className="font-num text-[12px] text-lg-ink">
                   {step.kind === "llm" ? `${step.tokensIn} in / ${step.tokensOut} out · ${formatUsd(step.costUsd ?? 0)} · ` : ""}
                   {step.ms !== undefined ? `${step.ms}ms` : ""}
@@ -89,6 +97,8 @@ export function RunLive({ initial, embedded = false }: { initial: RunView; embed
           ))
         )}
       </ol>
+      {selected ? <StepInspector step={selected} traceId={data.run.traceId} traceHref={data.run.traceHref} /> : null}
+      </div>
       {data.pendingApproval ? (
         <form action={decideApprovalAction} className="sf-plate mt-4 grid gap-3 p-4">
           <h2 className="text-[16px] text-lg-ink">Waiting for approval</h2>
@@ -118,6 +128,53 @@ export function RunLive({ initial, embedded = false }: { initial: RunView; embed
         </>
       ) : null}
       {data.run.error ? <p className="mt-4 text-[13px] text-lg-ink">{data.run.error}</p> : null}
+    </div>
+  );
+}
+
+function StepInspector({ step, traceId, traceHref }: { step: RunView["steps"][number]; traceId: string; traceHref: string | null }) {
+  return (
+    <aside aria-label="Step inspector" className="sf-plate h-fit p-4">
+      <h2 className="text-[16px] text-lg-ink">
+        Step {step.idx + 1} {step.kind}
+      </h2>
+      <dl className="mt-3 grid gap-2 text-[13px]">
+        <Field label="Duration" value={step.ms !== undefined ? `${step.ms}ms` : "—"} />
+        <Field label="Tokens" value={step.tokensIn !== undefined ? `${step.tokensIn} in / ${step.tokensOut ?? 0} out` : "—"} />
+        <Field label="Cost" value={step.costUsd !== undefined ? formatUsd(step.costUsd) : "—"} />
+        <Field label="Retries" value={String(step.retries ?? 0)} />
+        <Field label="Idempotency key" value={step.idempotencyKey ?? "—"} />
+      </dl>
+      {traceHref ? (
+        <a href={traceHref} className="mt-3 block text-[13px] underline-offset-2 hover:underline">
+          Trace
+        </a>
+      ) : (
+        <p className="mt-3 break-all font-num text-[12px] text-lg-muted">Trace id {traceId || "pending"}</p>
+      )}
+      {step.input ? <Block label="Input" text={step.input} /> : null}
+      {step.output ? <Block label="Output" text={step.output} /> : null}
+      {step.args ? <Block label="Arguments" text={step.args} /> : null}
+      {step.result ? <Block label="Result" text={step.result} /> : null}
+      {step.error ? <Block label="Error" text={step.error} /> : null}
+    </aside>
+  );
+}
+
+function Field({ label, value }: { label: string; value: string }) {
+  return (
+    <div>
+      <dt className="text-lg-muted">{label}</dt>
+      <dd className="break-all font-num text-lg-ink">{value}</dd>
+    </div>
+  );
+}
+
+function Block({ label, text }: { label: string; text: string }) {
+  return (
+    <div className="mt-3">
+      <p className="text-[12px] text-lg-muted">{label}</p>
+      <FoldedOutput text={text} />
     </div>
   );
 }

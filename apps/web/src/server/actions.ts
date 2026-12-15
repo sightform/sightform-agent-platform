@@ -1,5 +1,6 @@
 "use server";
 
+import { randomBytes } from "node:crypto";
 import { redirect } from "next/navigation";
 import { agentDailyCapMessage, dailyCapMessage, dailyCapReached } from "@/domain/cost";
 import { canApprove, canWrite, DEFAULT_MAX_STEPS, PAUSE_ALL_MESSAGE, type GrantMode, type ModelRef, type ToolGrant, type Trigger } from "@/domain/types";
@@ -19,6 +20,7 @@ function parseModel(value: string): ModelRef | null {
 
 async function allowed(model: ModelRef): Promise<true | string> {
   try {
+    if (model.provider === "mock") return true;
     const models = await getModels().listModels();
     if (models.some((item) => item.provider === model.provider && item.model === model.model)) return true;
     return "That model is not available.";
@@ -156,9 +158,10 @@ export async function updateAgentAction(formData: FormData): Promise<void> {
   const maxSteps = parseSteps(formData.get("maxSteps"));
   const maxOutput = parseMaxOutput(formData.get("maxOutputTokens"));
   const concurrency = parseConcurrency(formData.get("concurrency"));
-  const error = formError(name, instructions, model, runCap, maxSteps, maxOutput, concurrency);
+  const trigger = parseTrigger(formData);
+  const error = formError(name, instructions, model, runCap, maxSteps, maxOutput, concurrency) ?? (typeof trigger === "string" ? trigger : null);
   const availability = model ? await allowed(model) : "Pick a model.";
-  if (error || !model || availability !== true) {
+  if (error || !model || typeof trigger === "string" || availability !== true) {
     const message = error ?? (typeof availability === "string" ? availability : "That model is not available.");
     redirect(`/agents/${id}?error=${encodeURIComponent(message)}`);
   }
@@ -170,6 +173,7 @@ export async function updateAgentAction(formData: FormData): Promise<void> {
     instructions,
     model,
     tools: parseGrants(formData),
+    triggers: [trigger],
     limits: {
       ...current.limits,
       maxSteps,
@@ -180,6 +184,18 @@ export async function updateAgentAction(formData: FormData): Promise<void> {
   });
   if (formData.get("intent") === "activate") await store.agents.activate(id);
   redirect(`/agents/${id}?saved=1`);
+}
+
+export async function regenerateWebhookSecretAction(formData: FormData): Promise<void> {
+  const session = await currentSession();
+  if (!session) redirect("/login");
+  if (!canWrite(session.role)) redirect("/agents");
+  const id = String(formData.get("agentId") ?? "");
+  const secret = randomBytes(32).toString("hex");
+  const secrets = getSecrets();
+  await secrets.set({ key: WEBHOOK_SECRET_REF }, secret);
+  await secrets.set({ key: `webhook/reveal/${id}` }, secret);
+  redirect(`/agents/${id}?revealed=1`);
 }
 
 export async function setAgentStatusAction(formData: FormData): Promise<void> {

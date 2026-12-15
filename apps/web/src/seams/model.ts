@@ -47,6 +47,29 @@ export function createModelProvider(
   fetchImpl: typeof fetch = fetch,
 ): ModelProvider {
   const id = blank(env.MODEL_PROVIDER) ?? "llamacpp";
+  const primary = providerFor(id, secrets, env, fetchImpl);
+  if (primary.id === "mock") return primary;
+  const mock = createMockProvider(env);
+  return {
+    id: primary.id,
+    listModels: () => primary.listModels(),
+    async getModel(ref) {
+      if (ref.provider === "mock") return mock.getModel(ref);
+      return primary.getModel(ref);
+    },
+    price(ref) {
+      if (ref.provider === "mock") return mock.price(ref);
+      return primary.price(ref);
+    },
+  };
+}
+
+function providerFor(
+  id: string,
+  secrets: SecretStore,
+  env: Record<string, string | undefined>,
+  fetchImpl: typeof fetch,
+): ModelProvider {
   if (id === "llamacpp") return createLlamaCppProvider(env, fetchImpl);
   if (id === "mock") return createMockProvider(env);
   if (id === "gemini") return createGeminiProvider(secrets);
@@ -106,6 +129,15 @@ export async function readModelList(models: ModelProvider): Promise<{ models: Mo
   } catch (error) {
     return { models: [], error: error instanceof Error ? error.message : "Model list failed" };
   }
+}
+
+/** Builder list always includes mock, even after the agent has been switched to another model. */
+export function builderModels(listed: ModelRef[], current?: ModelRef, mockModel = "mock-small"): ModelRef[] {
+  const models = listed.some((model) => model.provider === "mock") ? [...listed] : [...listed, { provider: "mock", model: mockModel }];
+  if (current && !models.some((model) => model.provider === current.provider && model.model === current.model)) {
+    return [current, ...models];
+  }
+  return models;
 }
 
 /** Empty allowed list means every model the provider offers. */

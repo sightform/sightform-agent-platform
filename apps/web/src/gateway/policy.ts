@@ -1,4 +1,5 @@
 import { DEFAULT_APPROVAL, type ApprovalPolicy, type Connector, type ConnectorTool, type GrantMode, type ToolGrant } from "@/domain/types";
+import { redactValue } from "@/gateway/redact";
 
 export type ToolEffect = "read" | "send" | "spend" | "delete";
 export type GateDecision = "deny" | "allow" | "needs_approval";
@@ -79,10 +80,31 @@ export function taintSourceLabel(connectorName: string, tool: string): string {
 
 export const WEBHOOK_TAINT_SOURCE = "webhook/payload";
 
-export function approvalReason(effect: ToolEffect, sources: string[]): string {
-  const base = `${effect} needs approval`;
-  if (sources.length === 0) return base;
-  return `Run contains outside content from: ${sources.join(", ")}. ${base}`;
+/** Why a call needs a person. Taint is named when it is what forced the approval. */
+export function explainApproval(input: {
+  grants: ToolGrant[];
+  connectorId: string;
+  tool: string;
+  effect: ToolEffect;
+  policy?: ApprovalPolicy;
+  hints?: { readOnlyHint?: boolean; destructiveHint?: boolean };
+  tainted?: boolean;
+  writeCapable?: boolean;
+  taintSources?: string[];
+}): string {
+  const grant = input.grants.find((item) => item.connectorId === input.connectorId && item.tool === input.tool);
+  const policy = input.policy ?? DEFAULT_APPROVAL;
+  const override = policy.overrides[`${input.connectorId}/${input.tool}`] ?? policy.overrides[input.tool];
+  if (input.tainted && input.writeCapable && grant?.mode !== "deny" && override !== "deny") {
+    const from = input.taintSources?.length ? input.taintSources.join(", ") : "an outside source";
+    return `Taint: outside content from ${from} forces approval for this write-capable call`;
+  }
+  if (grant?.mode === "approve") return "Policy: grant mode is approve";
+  if (override === "approve") return "Policy: approval override is approve";
+  if (policy.default === "approve-all") return "Policy: approve-all";
+  if (input.hints?.destructiveHint) return "Policy: destructive hint requires approval";
+  if (input.hints && input.hints.readOnlyHint !== true) return "Policy: missing read-only hint is treated as write";
+  return `Policy: ${input.effect} requires approval by name`;
 }
 
 export const DEMO_TOOL_ORDER = ["lookup_note", "delete_note", "send_note"] as const;
@@ -153,8 +175,5 @@ export function blastRadiusWarning(grants: ToolGrant[], connectors: Connector[])
 }
 
 export function redactSecret<T>(value: T, secret: string | null): T {
-  if (!secret) return value;
-  const json = JSON.stringify(value);
-  if (!json?.includes(secret)) return value;
-  return JSON.parse(json.split(secret).join("[redacted]")) as T;
+  return redactValue(value, secret ? [secret] : []);
 }
