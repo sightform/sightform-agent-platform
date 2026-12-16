@@ -6,7 +6,7 @@ Licensed under the PolyForm Shield License 1.0.0, see LICENSE.
 
 A single-tenant base a client runs inside their own stack. People create agents, run them by hand, and read the step timeline and cost. The UI is the same on every install. Only four adapters change.
 
-This repository is M0 through M3: the shell, local login, one trace, a manual run, an MCP gateway, and approvals. Each agent has a tool allowlist. A tool that sends, spends, or deletes waits for a person. The connector in this version is an in-process mock (`mock://local`).
+This repository is M0 through M5: the shell, local login, traces, runs, an MCP gateway, approvals, a Gmail draft connector, and an owner Ops page. M6, the Platform Guide, is not in this tree. Each agent has a tool allowlist. A tool that sends, spends, or deletes waits for a person. Connectors are streamable HTTP MCP servers, plus a native Gmail connector that saves drafts and does not send. The in-process mock (`mock://local`) remains for tests and the job-hunt seed.
 
 ## Run it locally
 
@@ -54,7 +54,7 @@ Optional trace collector:
 docker compose --profile otel up --build
 ```
 
-Then set `OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4318` on the web service.
+Then set `OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4318` on the web service. The collector accepts traces and metrics on that port and prints both with the debug exporter. Metrics stay inside the process until that variable, or `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`, is set.
 
 Verified with Docker Compose on macOS arm64. It came up clean, and runs completed through Inngest on Postgres. This checkout's build machine does not have Docker, so the checks below use PGlite and `RUN_ENGINE=inline` unless you point Playwright at a running stack.
 
@@ -113,6 +113,7 @@ The audit script is the one shipped with the UI kit. It needs the app running an
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | empty | OTLP HTTP base, for example `http://localhost:4318`. |
 | `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` | empty | Full traces URL if you set that instead of the base. |
 | `OTEL_SDK_DISABLED` | `0` | `1` skips registering a tracer (trace ids collapse to zeros). |
+| `LOG_FORMAT` | `json` | `json` prints one JSON object per line. `pretty` is a single readable line. Compose defaults to `json`. Both go through secret redaction. |
 | `MOCK_MODEL_DELAY_MS` | `0` | Pause inside the mock model so the timeline can update on screen. |
 | `RUN_STALE_MS` | `900000` | Mark a `running` run failed when no step is newer than this. Default is 15 minutes. |
 | `MCP_CALL_TIMEOUT_MS` | `30000` | Per-call timeout for a streamable HTTP MCP tool. A timeout is stored as an error step. |

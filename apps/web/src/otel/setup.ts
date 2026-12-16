@@ -10,6 +10,7 @@ import {
 } from "@opentelemetry/sdk-trace-base";
 import { NodeTracerProvider } from "@opentelemetry/sdk-trace-node";
 import { installRedactingConsole, noteEnvSecrets } from "@/gateway/redact";
+import { startMetrics } from "@/otel/metrics";
 import { RedactingSpanProcessor } from "@/otel/redact-spans";
 
 let started = false;
@@ -20,6 +21,7 @@ export function startTelemetry(): void {
   started = true;
   noteEnvSecrets();
   installRedactingConsole();
+  startMetrics();
   const processors: SpanProcessor[] = [new RedactingSpanProcessor()];
   if (process.env.OTEL_EXPORTER_OTLP_ENDPOINT || process.env.OTEL_EXPORTER_OTLP_TRACES_ENDPOINT) {
     processors.push(new BatchSpanProcessor(new OTLPTraceExporter()));

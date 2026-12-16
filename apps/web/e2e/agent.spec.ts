@@ -483,6 +483,33 @@ test("connectors stay collapsed until opened and the effect select stays readabl
   }
 });
 
+test("ops is visible to the owner and blocked for a viewer", async ({ page, browserName }) => {
+  await signIn(page);
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.getByRole("link", { name: "Ops", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Ops", exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Today" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "7 days" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "30 days" })).toBeVisible();
+  await expect(page.getByText("Failure rate").first()).toBeVisible();
+  await expect(page.getByText("mock · Reachable")).toBeVisible();
+  if (browserName === "chromium") {
+    await page.screenshot({ path: `${artifactsDir}/ops-1280.png`, fullPage: true });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.screenshot({ path: `${artifactsDir}/ops-390.png`, fullPage: true });
+  }
+  await page.getByRole("button", { name: /Account/ }).click();
+  await page.getByRole("menuitem", { name: "Sign out" }).click();
+  await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible();
+  await page.getByLabel("Email").fill("viewer@sightform.local");
+  await page.getByLabel("Password").fill("viewer-dev-password");
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await page.goto("/ops");
+  await expect(page).toHaveURL(/\/agents/);
+  await expect(page.getByText("Ops is limited to the owner")).toBeVisible();
+  await expect(page.getByRole("link", { name: "Ops", exact: true })).toHaveCount(0);
+});
+
 test("an owner can change the daily cap", async ({ page }) => {
   await signIn(page);
   await viaRail(page, "Settings");

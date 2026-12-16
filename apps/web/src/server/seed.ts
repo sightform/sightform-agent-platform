@@ -34,6 +34,14 @@ export async function seed(store: Store): Promise<void> {
       password: process.env.SEED_OWNER_PASSWORD || "owner-dev-password",
     });
   }
+  const viewerEmail = process.env.SEED_VIEWER_EMAIL?.trim();
+  if (viewerEmail && !(await store.users.findByEmail(viewerEmail))) {
+    await store.users.create({
+      email: viewerEmail,
+      role: "viewer",
+      password: process.env.SEED_VIEWER_PASSWORD || "viewer-dev-password",
+    });
+  }
   if (process.env.SEED_JOB_HUNT === "1") await seedJobHunt(store);
 }
 

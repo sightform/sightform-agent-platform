@@ -80,6 +80,7 @@ services:
       INNGEST_SERVE_HOST: http://web:3000
       OTEL_SERVICE_NAME: sightform-web
       OTEL_LOG_SPANS: "1"
+      LOG_FORMAT: ${LOG_FORMAT:-json}
     depends_on:
       postgres:
         condition: service_healthy

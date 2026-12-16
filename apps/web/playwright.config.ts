@@ -29,6 +29,8 @@ export default defineConfig({
           AUTH_SECRET: "e2e-secret-must-be-long",
           SEED_OWNER_EMAIL: "owner@sightform.local",
           SEED_OWNER_PASSWORD: "owner-dev-password",
+          SEED_VIEWER_EMAIL: "viewer@sightform.local",
+          SEED_VIEWER_PASSWORD: "viewer-dev-password",
           MOCK_CONNECTOR_SECRET: "mock-secret-not-real",
           APPROVAL_TIMEOUT_MS: "20000",
           WEBHOOK_SIGNING_SECRET: "webhook-secret-not-real",

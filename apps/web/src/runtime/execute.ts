@@ -27,6 +27,8 @@ import { callStreamableTool, mcpCallTimeoutMs } from "@/mcp/http-client";
 import { callGmailTool, isGmailConnector } from "@/gmail/gmail";
 import { connectorAuthKind, connectorBearer, isNeedsSignIn, needsSignInMessage } from "@/mcp/oauth";
 import { callMockTool, MOCK_CONNECTOR_ID } from "@/mcp/mock-server";
+import { logEvent } from "@/ops/log";
+import { recordModelError, recordRunFinished, recordToolError } from "@/otel/metrics";
 import { approvalTimeoutMs, outcomeFromWait, type WaitEvent } from "@/runtime/approval-wait";
 import { outputLimitMessage, resolveMaxOutputTokens } from "@/runtime/output-tokens";
 import { sweepStaleRuns } from "@/runtime/stale";
@@ -88,6 +90,7 @@ async function runLoop(runId: string, deps: ExecuteDeps, span: Span): Promise<Ru
   if (!claimed) return store.runs.get(runId);
 
   let run = await store.runs.update(claimed.id, { traceId: span.spanContext().traceId });
+  logEvent({ level: "info", msg: "Run started", run_id: run.id, agent_id: run.agentId, trace_id: run.traceId, step: "run" });
   const snapshot = run.agentVersionId ? await store.versions.get(run.agentVersionId) : null;
   if (!snapshot) return fail(store, run.id, "Agent version not found");
   if (snapshot.limits.maxSteps < 1) return fail(store, run.id, "This agent allows no steps.");
@@ -116,6 +119,8 @@ async function runLoop(runId: string, deps: ExecuteDeps, span: Span): Promise<Ru
     model = await models.getModel(snapshot.model);
   } catch (error) {
     const message = error instanceof Error ? error.message : "Model call failed";
+    recordModelError();
+    logEvent({ level: "error", msg: message, run_id: run.id, agent_id: run.agentId, trace_id: run.traceId, step: "llm" });
     return fail(store, run.id, message);
   }
   const price = models.price(snapshot.model);
@@ -189,12 +194,14 @@ async function runLoop(runId: string, deps: ExecuteDeps, span: Span): Promise<Ru
         return fail(store, run.id, message);
       }
       if (calls.length === 0 || over) {
-        return store.runs.update(run.id, {
+        const finished = await store.runs.update(run.id, {
           status: over ? "budget_exceeded" : "succeeded",
           output: text,
           endedAt: ended,
           error: over ? "Run cap exceeded after the model call" : undefined,
         });
+        observeTerminal(finished, over ? "error" : "info", over ? "Run cap exceeded" : "Run finished");
+        return finished;
       }
 
       for (const call of calls) {
@@ -210,6 +217,8 @@ async function runLoop(runId: string, deps: ExecuteDeps, span: Span): Promise<Ru
     } catch (error) {
       const message = error instanceof Error ? error.message : "Model call failed";
       const ended = new Date();
+      recordModelError();
+      logEvent({ level: "error", msg: message, run_id: run.id, agent_id: run.agentId, trace_id: run.traceId, step: "llm" });
       await store.runs.appendStep(run.id, {
         kind: "error",
         message,
@@ -513,6 +522,19 @@ async function recordTool(
   const connector = connectors.find((item) => item.id === resolved.connectorId) ?? (await store.connectors.get(resolved.connectorId));
   if (connector) await readSecret(secrets, connector);
   const now = new Date();
+  if (raw.error) {
+    recordToolError(connector?.name ?? resolved.connectorId, resolved.tool);
+    const current = await store.runs.get(runId);
+    logEvent({
+      level: "error",
+      msg: raw.error,
+      run_id: runId,
+      agent_id: current?.agentId,
+      trace_id: current?.traceId,
+      step: "tool",
+      tool: resolved.tool,
+    });
+  }
   await store.runs.appendStep(runId, {
     kind: "tool",
     call: {
@@ -592,7 +614,7 @@ export async function denyApprovalWait(
 async function stopForPause(store: Store, runId: string): Promise<Run> {
   const now = new Date();
   await store.runs.appendStep(runId, { kind: "error", message: PAUSE_ALL_MESSAGE, ms: 0, startedAt: now, endedAt: now });
-  return store.runs.update(runId, { status: "cancelled", endedAt: now, error: PAUSE_ALL_MESSAGE });
+  return observeTerminal(await store.runs.update(runId, { status: "cancelled", endedAt: now, error: PAUSE_ALL_MESSAGE }), "info", PAUSE_ALL_MESSAGE);
 }
 
 async function stopForDailyCap(store: Store, runId: string, message: string): Promise<Run> {
@@ -604,12 +626,16 @@ async function stopForDailyCap(store: Store, runId: string, message: string): Pr
     startedAt: now,
     endedAt: now,
   });
-  return store.runs.update(runId, {
-    status: "budget_exceeded",
-    endedAt: now,
-    costUsd: 0,
-    error: message,
-  });
+  return observeTerminal(
+    await store.runs.update(runId, {
+      status: "budget_exceeded",
+      endedAt: now,
+      costUsd: 0,
+      error: message,
+    }),
+    "error",
+    message,
+  );
 }
 
 async function stopForBudget(store: Store, runId: string, spent: number): Promise<Run> {
@@ -621,12 +647,16 @@ async function stopForBudget(store: Store, runId: string, spent: number): Promis
     startedAt: now,
     endedAt: now,
   });
-  return store.runs.update(runId, {
-    status: "budget_exceeded",
-    endedAt: now,
-    costUsd: spent,
-    error: "Per-run cost cap would be exceeded",
-  });
+  return observeTerminal(
+    await store.runs.update(runId, {
+      status: "budget_exceeded",
+      endedAt: now,
+      costUsd: spent,
+      error: "Per-run cost cap would be exceeded",
+    }),
+    "error",
+    "Per-run cost cap would be exceeded",
+  );
 }
 
 async function fail(store: Store, runId: string, message: string): Promise<Run> {
@@ -635,5 +665,11 @@ async function fail(store: Store, runId: string, message: string): Promise<Run> 
   if (!existing.some((step) => step.kind === "error")) {
     await store.runs.appendStep(runId, { kind: "error", message, ms: 0, startedAt: now, endedAt: now });
   }
-  return store.runs.update(runId, { status: "failed", endedAt: now, error: message });
+  return observeTerminal(await store.runs.update(runId, { status: "failed", endedAt: now, error: message }), "error", message);
+}
+
+function observeTerminal(run: Run, level: "info" | "error", msg: string): Run {
+  logEvent({ level, msg, run_id: run.id, agent_id: run.agentId, trace_id: run.traceId, step: "run" });
+  recordRunFinished(run);
+  return run;
 }

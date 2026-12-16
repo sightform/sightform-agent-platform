@@ -3,7 +3,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Bot, Inbox, ListTree, Plug, Settings } from "lucide-react";
+import { Activity, Bot, Inbox, ListTree, Plug, Settings } from "lucide-react";
 import { AppShell, Button, FeelProvider, Rail, RailItem } from "@sightform/ui";
 import { formatUsd } from "@/domain/cost";
 import type { Session } from "@/domain/types";
@@ -65,6 +65,13 @@ export function Shell({
           <Plug aria-hidden="true" />
         </Link>
       </RailItem>
+      {user?.role === "owner" ? (
+        <RailItem asChild active={active("/ops")} label="Ops" icon={<Activity />}>
+          <Link href="/ops">
+            <Activity aria-hidden="true" />
+          </Link>
+        </RailItem>
+      ) : null}
     </Rail>
   );
 
