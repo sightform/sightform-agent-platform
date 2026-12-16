@@ -153,18 +153,12 @@ function ToolsTable({
   return (
     <div className="overflow-x-auto">
       <table className="sf-tools text-left text-[14px]">
-        <colgroup>
-          <col className="sf-tool-col" />
-          <col className="sf-hints-col" />
-          <col className="sf-effect-col" />
-          <col className="sf-allow-col" />
-        </colgroup>
         <thead className="text-[12px] text-lg-muted">
           <tr>
-            <th className="py-2 pr-3 text-left font-medium">Tool</th>
-            <th className="py-2 pr-3 text-left font-medium">Hints</th>
-            <th className="py-2 pr-3 text-left font-medium">Effect</th>
-            <th className="py-2 text-left font-medium">Allow</th>
+            <th className="sf-tool py-2 pr-3 text-left font-medium">Tool</th>
+            <th className="sf-fit py-2 pr-3 text-left font-medium">Hints</th>
+            <th className="sf-fit py-2 pr-3 text-left font-medium">Effect</th>
+            <th className="sf-fit py-2 text-left font-medium">Allow</th>
           </tr>
         </thead>
         <tbody>
@@ -173,24 +167,26 @@ function ToolsTable({
             const full = descriptions[key] === true;
             return (
               <tr key={tool.name} className="border-t border-lg-hairline align-top">
-                <td className="py-2 pr-3">
-                  <p className="text-lg-ink">{tool.name}</p>
-                  {tool.description ? (
-                    <button
-                      type="button"
-                      className={`mt-0.5 text-left text-[12px] text-lg-muted ${full ? "" : "sf-clamp-2"}`}
-                      title={tool.description}
-                      onClick={() => onToggleDescription(tool.name)}
-                    >
-                      {tool.description}
-                    </button>
-                  ) : null}
+                <td className="sf-tool py-2 pr-3">
+                  <div className="sf-tool-copy">
+                    <p className="text-lg-ink">{tool.name}</p>
+                    {tool.description ? (
+                      <button
+                        type="button"
+                        className={`mt-0.5 w-full text-left text-[12px] text-lg-muted ${full ? "" : "sf-clamp-2"}`}
+                        title={tool.description}
+                        onClick={() => onToggleDescription(tool.name)}
+                      >
+                        {tool.description}
+                      </button>
+                    ) : null}
+                  </div>
                 </td>
-                <td className="py-2 pr-3 text-[12px] text-lg-muted">
+                <td className="sf-fit sf-hints py-2 pr-3 text-[12px] text-lg-muted">
                   {row.url === "mock://local" ? (tool.readOnlyHint ? "hint: read-only" : "mock") : hintLabel(tool)}
                   {tool.untrusted ? " · untrusted" : ""}
                 </td>
-                <td className="py-2 pr-3">
+                <td className="sf-fit py-2 pr-3">
                   {owner ? (
                     <form action={setToolEffectAction} className="grid w-max justify-items-start gap-1.5">
                       <input type="hidden" name="connectorId" value={row.id} />
@@ -209,7 +205,7 @@ function ToolsTable({
                     <span className="text-[12px] text-lg-muted">{tool.effectOverride ?? "server hint"}</span>
                   )}
                 </td>
-                <td className="py-2">
+                <td className="sf-fit py-2">
                   {writable ? (
                     <form action={setToolAllowedAction}>
                       <input type="hidden" name="connectorId" value={row.id} />

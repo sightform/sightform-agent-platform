@@ -456,13 +456,23 @@ test("connectors stay collapsed until opened and the effect select stays readabl
     await toggle.click();
     await expect(toggle).toHaveAttribute("aria-expanded", "true");
     await expect(card.getByText("read_article")).toBeVisible();
-    const select = card.getByLabel("read_article effect");
-    await expect(select).toBeVisible();
-    const fit = await select.evaluate((element) => element.scrollWidth <= element.clientWidth);
-    expect(fit).toBe(true);
-    const label = await select.evaluate((element) => (element as HTMLSelectElement).selectedOptions[0]?.text ?? "");
-    expect(label).toBe("Server hint");
+    const table = card.locator("table.sf-tools");
+    const layout = await table.evaluate((node) => {
+      const row = node.querySelector("tbody tr");
+      const cells = row ? [...row.children] : [];
+      const widths = cells.map((cell) => (cell as HTMLElement).getBoundingClientRect().width);
+      const selects = [...node.querySelectorAll("select")].map((element) => element.scrollWidth <= element.clientWidth);
+      const hints = [...node.querySelectorAll("td.sf-hints")].map((element) => element.scrollWidth <= element.clientWidth);
+      return { widths, selects, hints };
+    });
+    expect(layout.selects.length).toBeGreaterThan(0);
+    expect(layout.hints.length).toBeGreaterThan(0);
+    expect(layout.selects.every(Boolean)).toBe(true);
+    expect(layout.hints.every(Boolean)).toBe(true);
+    expect(layout.widths[0]).toBeGreaterThan(Math.max(...layout.widths.slice(1)));
     await page.screenshot({ path: `${artifactsDir}/connectors-expanded-1280.png`, fullPage: true });
+    await page.setViewportSize({ width: 900, height: 900 });
+    await page.screenshot({ path: `${artifactsDir}/connectors-expanded-900.png`, fullPage: true });
   } finally {
     await fixture.close();
   }

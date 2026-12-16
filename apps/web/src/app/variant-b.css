@@ -68,24 +68,23 @@ select.sf-field.sf-effect {
 
 .sf-tools {
   width: 100%;
-  min-width: 48rem;
-  table-layout: fixed;
+  table-layout: auto;
 }
 
-.sf-tools .sf-tool-col {
-  width: 45%;
+.sf-tools .sf-tool {
+  width: 100%;
+  min-width: 12rem;
 }
 
-.sf-tools .sf-hints-col {
-  width: 22%;
+.sf-tools .sf-fit {
+  width: 1%;
+  white-space: nowrap;
 }
 
-.sf-tools .sf-effect-col {
-  width: 13.5rem;
-}
-
-.sf-tools .sf-allow-col {
-  width: 8rem;
+.sf-tool-copy {
+  width: 0;
+  min-width: 100%;
+  overflow-wrap: anywhere;
 }
 
 .sf-clamp-2 {
