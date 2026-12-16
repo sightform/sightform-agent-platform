@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { Connector } from "@/domain/types";
 import { GMAIL_TOOLS } from "@/gmail/gmail";
 import { callWebTool } from "@/web/connector";
+import { FETCH_MAX_BYTES } from "@/web/fetch";
 import { fetchPublic } from "@/web/fetch";
 import { hasPrivateReader, openFetchApprovalReason, openFetchWarning } from "@/web/guard";
 import { htmlToText } from "@/web/html";
@@ -69,12 +70,15 @@ describe("web fetch guard", () => {
     expect(allowed.result?.text).not.toContain("alert");
   });
 
-  it("stops a page over 1 MB and a fetch that exceeds the time cap", async () => {
+  it("truncates a page over 1 MB and stops a fetch that exceeds the time cap", async () => {
     const huge = await fetchPublic("https://example.com/big", [], {
       lookup: publicLookup,
-      fetch: async () => new Response("x", { headers: { "content-length": "2000000", "content-type": "text/plain" } }),
+      maxBytes: 32,
+      fetch: async () => new Response(`${"x".repeat(80)}`, { headers: { "content-type": "text/plain" } }),
     });
-    expect(huge.error).toBe("The page is larger than 1 MB.");
+    expect(huge.error).toBeUndefined();
+    expect(huge.result?.truncated).toBe(true);
+    expect(huge.result?.text.length).toBe(32);
     const slow = await fetchPublic("https://example.com/slow", [], {
       lookup: publicLookup,
       timeoutMs: 20,
@@ -205,6 +209,59 @@ describe("open fetch approval", () => {
         sources: ["Gmail/create_draft"],
       }),
     ).toBeNull();
+  });
+});
+
+describe("job list fetch", () => {
+  it("projects Greenhouse, Lever, and Ashby jobs and keeps a truncated prefix", async () => {
+    const greenhouse = await fetchPublic("https://boards-api.greenhouse.io/v1/boards/acme/jobs", [], {
+      lookup: publicLookup,
+      fetch: async () =>
+        new Response(
+          JSON.stringify({
+            jobs: [
+              {
+                title: "Staff Engineer",
+                absolute_url: "https://boards.greenhouse.io/acme/jobs/1",
+                location: { name: "Remote" },
+                updated_at: "2026-12-01T00:00:00Z",
+                content: "<p>long description</p>",
+              },
+            ],
+          }),
+          { headers: { "content-type": "application/json" } },
+        ),
+    });
+    expect(JSON.parse(greenhouse.result?.text ?? "")).toEqual({
+      jobs: [{ title: "Staff Engineer", location: "Remote", url: "https://boards.greenhouse.io/acme/jobs/1", date: "2026-12-01T00:00:00Z" }],
+      truncated: false,
+    });
+    const lever = await fetchPublic("https://api.lever.co/v0/postings/acme?mode=json", [], {
+      lookup: publicLookup,
+      fetch: async () =>
+        new Response(JSON.stringify([{ text: "Designer", hostedUrl: "https://jobs.lever.co/acme/abc", categories: { location: "Chicago" }, createdAt: 0 }]), {
+          headers: { "content-type": "application/json" },
+        }),
+    });
+    expect(JSON.parse(lever.result?.text ?? "").jobs[0]).toMatchObject({ title: "Designer", location: "Chicago", url: "https://jobs.lever.co/acme/abc" });
+    const ashby = await fetchPublic("https://api.ashbyhq.com/posting-api/job-board/acme", [], {
+      lookup: publicLookup,
+      fetch: async () =>
+        new Response(JSON.stringify({ jobs: [{ title: "PM", jobUrl: "https://jobs.ashbyhq.com/acme/pm", location: "NYC", publishedDate: "2026-01-01", descriptionHtml: "x" }] }), {
+          headers: { "content-type": "application/json" },
+        }),
+    });
+    expect(JSON.parse(ashby.result?.text ?? "").jobs[0]).toMatchObject({ title: "PM", url: "https://jobs.ashbyhq.com/acme/pm", date: "2026-01-01" });
+    const cut = `{"jobs":[{"title":"First","absolute_url":"https://boards.greenhouse.io/acme/jobs/1","location":{"name":"Remote"},"updated_at":"2026-12-01"},{"title":"Second","absolute_url":"https://boards.greenhouse.io/acme/jobs/2","content":"${"y".repeat(80)}`;
+    const partial = await fetchPublic("https://boards-api.greenhouse.io/v1/boards/acme/jobs", [], {
+      lookup: publicLookup,
+      maxBytes: 180,
+      fetch: async () => new Response(cut, { headers: { "content-type": "application/json" } }),
+    });
+    expect(partial.result?.truncated).toBe(true);
+    const jobs = JSON.parse(partial.result?.text ?? "").jobs as { title: string }[];
+    expect(jobs.some((job) => job.title === "First")).toBe(true);
+    expect(partial.result?.text.length).toBeLessThan(FETCH_MAX_BYTES);
   });
 });
 

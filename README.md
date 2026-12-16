@@ -186,7 +186,11 @@ SearXNG runs as `searxng` on the Compose network only. The image is `searxng/sea
 
 An install that already ran the previous settings file needs the searxng container recreated so it remounts `settings.yml` and `limiter.toml`: `docker compose up -d searxng`. No new environment variable.
 
-Job scout is told to use at most 3 searches and 3 fetches, then summarize. Its step cap is 8, which leaves a model step for that summary after the tool calls. The last allowed step of any run is made with tools turned off, and the run succeeds with a partial-results note instead of failing for the step limit. The seed updates Job scout only when the live version is still the original mock grant or the previous web seed, and only when the editable row matches that live version. An unpublished draft, including one whose model was switched to the local model while the published version is still mock, is left as it is and is not copied into a second agent.
+A tool grant can set max calls for one run. The runner enforces it. The next call returns a tool error that the budget is used up and the model should answer with what it has. Job scout's grants cap `web_search` and `web_fetch` at 3. The field is on the agent form and is stored with the agent version.
+
+`web_fetch` reads at most 1 MB. A longer page comes back truncated, with `truncated: true`, instead of failing. Greenhouse, Lever, and Ashby job JSON is reduced to title, location, posting URL, and date, including when the body was cut mid-list.
+
+Job scout is told to use web search only to find which boards exist, then fetch the JSON endpoints: `https://boards-api.greenhouse.io/v1/boards/<board>/jobs`, `https://api.lever.co/v0/postings/<company>?mode=json`, and `https://api.ashbyhq.com/posting-api/job-board/<board>`. The summary must link to individual postings, not the board page. Its step cap is 8, which leaves a model step for that summary after the tool calls. The last allowed step of any run is made with tools turned off, and the run succeeds with a partial-results note instead of failing for the step limit. The seed updates Job scout only when the live version is still the original mock grant or a previous web seed, and only when the editable row matches that live version. An unpublished draft, including one whose model was switched to the local model while an older version is still published, is left as it is and is not copied into a second agent.
 
 The web app calls it at `SEARXNG_URL` (`http://searxng:8080` in Compose). `SEARCH_PROVIDER=searxng` is the only search implementation. The `SearchProvider` interface is the place a paid API, such as Brave Search, would plug in later. Agents keep calling `web_search` and `web_fetch` either way.
 
@@ -196,7 +200,7 @@ The web app calls it at `SEARXNG_URL` (`http://searxng:8080` in Compose). `SEARC
 
 An empty allowlist is an outbound action. If the agent also has a tool that reads private data (anything that is not the Web connector), the builder warns, and a fetch that runs after that private or tainted context waits for approval. The card names the sources. An agent with only web tools, or with a non-empty allowlist, fetches without that approval.
 
-Job scout uses `web_search` and `web_fetch` with an empty allowlist. Its schedule is `0 7 * * *` in `America/Chicago`. The instructions cap it at 3 searches and 3 fetches. The seed rewrites it only while the live grant is still the original mock `lookup_note` or the previous web seed, and only when there is no unpublished draft. An owner-changed grant or a saved draft is left alone.
+Job scout uses `web_search` and `web_fetch` with an empty allowlist, each capped at 3 calls. Its schedule is `0 7 * * *` in `America/Chicago`. It searches only to find Greenhouse, Lever, and Ashby boards, then fetches their JSON job endpoints. The seed rewrites it only while the live grant is still the original mock `lookup_note` or a previous web seed, and only when there is no unpublished draft. An owner-changed grant or a saved draft is left alone.
 
 ## Gmail drafts
 

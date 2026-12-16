@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { createMemoryStore } from "@/db/memory-store";
 import { GMAIL_TOOLS } from "@/gmail/gmail";
-import { JOB_SCOUT_GRANTS, JOB_SCOUT_INSTRUCTIONS, PREVIOUS_JOB_SCOUT_INSTRUCTIONS, seedJobHunt, stillMockFallback } from "./seed";
+import { JOB_SCOUT_GRANTS, JOB_SCOUT_INSTRUCTIONS, PREVIOUS_JOB_SCOUT_INSTRUCTIONS, PREVIOUS_WEB_SCOUT_GRANTS, PREVIOUS_WEB_SCOUT_INSTRUCTIONS, seedJobHunt, stillMockFallback } from "./seed";
 
 describe("job-hunt seed", () => {
   it("creates the three showcase agents once", async () => {
@@ -125,6 +125,8 @@ describe("job-hunt seed", () => {
     await seedJobHunt(store);
     const seeded = await store.agents.get(original.id);
     expect(seeded?.tools).toEqual(JOB_SCOUT_GRANTS);
+    expect(seeded?.instructions).toMatch(/boards-api.greenhouse.io/);
+    expect(seeded?.tools.find((tool) => tool.tool === "web_fetch")?.maxCalls).toBe(3);
     expect(seeded?.instructions).toBe(JOB_SCOUT_INSTRUCTIONS);
     expect(seeded?.triggers[0]).toMatchObject({ tz: "America/Chicago" });
     expect(seeded?.limits.maxSteps).toBeGreaterThanOrEqual(8);
@@ -160,6 +162,22 @@ describe("job-hunt seed", () => {
     await store.agents.activate(scout.id);
     await seedJobHunt(store);
     expect((await store.agents.get(scout.id))?.instructions).toBe("Owner wording.");
+    const priorStore = createMemoryStore();
+    const prior = await priorStore.agents.create({
+      name: "Job scout",
+      instructions: PREVIOUS_WEB_SCOUT_INSTRUCTIONS,
+      model: { provider: "mock", model: "mock-small" },
+      tools: PREVIOUS_WEB_SCOUT_GRANTS,
+      triggers: [{ kind: "schedule", cron: "0 7 * * *", tz: "America/Chicago", input: "Search for new postings matching the role and keywords." }],
+      limits: { maxSteps: 8, maxUsdPerRun: 1, maxUsdPerDay: 25 },
+      status: "active",
+    });
+    await seedJobHunt(priorStore);
+    const moved = await priorStore.agents.get(prior.id);
+    expect(moved?.tools.find((tool) => tool.tool === "web_search")?.maxCalls).toBe(3);
+    expect(moved?.tools.find((tool) => tool.tool === "web_fetch")?.maxCalls).toBe(3);
+    expect(moved?.instructions).toMatch(/api.ashbyhq.com/);
+    expect((await priorStore.agents.list()).filter((agent) => agent.name === "Job scout")).toHaveLength(1);
   });
 });
 

@@ -1,5 +1,6 @@
 import { lookup as dnsLookup } from "node:dns/promises";
 import { htmlToText } from "@/web/html";
+import { compactJobList, salvageJson } from "@/web/jobs";
 import { blockMessage, blockReason, type BlockReason } from "@/web/ssrf";
 
 export const FETCH_MAX_BYTES = 1_048_576;
@@ -15,7 +16,11 @@ export interface PublicFetchDeps {
   allowLoopback?: boolean;
 }
 
-export async function fetchPublic(input: string, allowlist: string[] | undefined, deps: PublicFetchDeps = {}): Promise<{ result?: { url: string; text: string }; error?: string }> {
+export async function fetchPublic(
+  input: string,
+  allowlist: string[] | undefined,
+  deps: PublicFetchDeps = {},
+): Promise<{ result?: { url: string; text: string; truncated?: boolean }; error?: string }> {
   let current: URL;
   try {
     current = new URL(input);
@@ -48,15 +53,11 @@ export async function fetchPublic(input: string, allowlist: string[] | undefined
         continue;
       }
       if (!response.ok) return { error: `Fetch returned ${response.status}` };
-      const length = Number(response.headers.get("content-length") ?? "");
-      if (Number.isFinite(length) && length > maxBytes) return { error: "The page is larger than 1 MB." };
-      const bytes = await readCapped(response, maxBytes);
-      if (bytes === null) return { error: "The page is larger than 1 MB." };
+      const read = await readCapped(response, maxBytes);
       const type = response.headers.get("content-type") ?? "";
-      const raw = new TextDecoder().decode(bytes);
-      const text = /html/i.test(type) || /<\s*html[\s>]/i.test(raw.slice(0, 200)) ? htmlToText(raw) : raw.trim();
-      if (!text) return { error: "The page had no readable text." };
-      return { result: { url: current.toString(), text } };
+      const presented = presentBody(new TextDecoder().decode(read.bytes), type, read.truncated);
+      if (!presented.text) return { error: "The page had no readable text." };
+      return { result: { url: current.toString(), text: presented.text, ...(presented.truncated ? { truncated: true } : {}) } };
     }
     return { error: "Too many redirects." };
   } catch (error) {
@@ -104,31 +105,51 @@ async function defaultLookup(hostname: string): Promise<string[]> {
   return rows.map((row) => row.address);
 }
 
-async function readCapped(response: Response, maxBytes: number): Promise<Uint8Array | null> {
+export function presentBody(raw: string, contentType: string, truncated: boolean): { text: string; truncated: boolean } {
+  const looksJson = /json/i.test(contentType) || /^\s*[[{]/.test(raw);
+  if (looksJson) {
+    const parsed = salvageJson(raw);
+    const jobs = parsed === null ? null : compactJobList(parsed);
+    if (jobs && jobs.length > 0) {
+      return { text: JSON.stringify({ jobs, truncated }), truncated };
+    }
+  }
+  const html = /html/i.test(contentType) || /<\s*html[\s>]/i.test(raw.slice(0, 200));
+  const text = html ? htmlToText(raw) : raw.trim();
+  return { text, truncated };
+}
+
+async function readCapped(response: Response, maxBytes: number): Promise<{ bytes: Uint8Array; truncated: boolean }> {
   const reader = response.body?.getReader();
   if (!reader) {
-    const bytes = new Uint8Array(await response.arrayBuffer());
-    return bytes.byteLength > maxBytes ? null : bytes;
+    const all = new Uint8Array(await response.arrayBuffer());
+    if (all.byteLength <= maxBytes) return { bytes: all, truncated: false };
+    return { bytes: all.slice(0, maxBytes), truncated: true };
   }
   const chunks: Uint8Array[] = [];
   let total = 0;
+  let truncated = false;
   for (;;) {
     const next = await reader.read();
     if (next.done) break;
-    total += next.value.byteLength;
-    if (total > maxBytes) {
+    const room = maxBytes - total;
+    if (next.value.byteLength > room) {
+      if (room > 0) chunks.push(next.value.slice(0, room));
+      total = maxBytes;
+      truncated = true;
       await reader.cancel();
-      return null;
+      break;
     }
     chunks.push(next.value);
+    total += next.value.byteLength;
   }
-  const out = new Uint8Array(total);
+  const bytes = new Uint8Array(total);
   let offset = 0;
   for (const chunk of chunks) {
-    out.set(chunk, offset);
+    bytes.set(chunk, offset);
     offset += chunk.byteLength;
   }
-  return out;
+  return { bytes, truncated };
 }
 
 function isTimeout(error: unknown): boolean {

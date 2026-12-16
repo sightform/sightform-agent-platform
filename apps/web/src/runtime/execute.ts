@@ -550,6 +550,15 @@ async function executeGrantedTool(
     if (isSettled(existing.call) || existing.call.status === "outcome_unknown") return existing.call.status === "outcome_unknown" ? "unknown" : "recorded";
   }
   if (!guard && existing && isSettled(existing.call)) return "recorded";
+  const grant = await grantForRun(store, runId, resolved.connectorId, resolved.tool);
+  if (grant?.maxCalls && grant.maxCalls > 0) {
+    const used = await toolCallsUsed(store, runId, resolved.connectorId, resolved.tool);
+    if (used >= grant.maxCalls) {
+      const message = `The ${resolved.tool} budget of ${grant.maxCalls} calls for this run is used up. Answer with what you have.`;
+      await recordTool(store, secrets, connectors, runId, resolved, args, { error: message }, 0, key, false);
+      return "recorded";
+    }
+  }
   const started = Date.now();
   let stepId = existing?.id;
   if (guard) {
@@ -573,7 +582,7 @@ async function executeGrantedTool(
   const gmail = connector ? isGmailConnector(connector) : false;
   const web = connector ? isWebConnector(connector) : false;
   const oauth = connector ? connectorAuthKind(connector) === "oauth" : false;
-  const allowlist = web ? (await grantForRun(store, runId, resolved.connectorId, resolved.tool))?.allowlist : undefined;
+  const allowlist = web ? grant?.allowlist : undefined;
   const raw = web
     ? await callWebTool(resolved.tool, args, allowlist)
     : gmail && connector
@@ -673,6 +682,11 @@ async function exfilSources(store: Store, runId: string, connectors: Connector[]
     if (label) sources.push(label);
   }
   return sources;
+}
+
+async function toolCallsUsed(store: Store, runId: string, connectorId: string, tool: string): Promise<number> {
+  const steps = await store.runs.steps(runId);
+  return steps.filter((step) => step.kind === "tool" && step.call.connectorId === connectorId && step.call.tool === tool).length;
 }
 
 async function grantForRun(store: Store, runId: string, connectorId: string, tool: string): Promise<ToolGrant | undefined> {

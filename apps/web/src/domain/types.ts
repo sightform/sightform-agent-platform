@@ -45,6 +45,8 @@ export type ToolGrant = {
   mode?: GrantMode;
   /** Hosts web_fetch may call. Empty or omitted means any public site. */
   allowlist?: string[];
+  /** How many times this tool may run in one run. Omitted means no cap. */
+  maxCalls?: number;
 };
 
 export interface ConnectorTool {

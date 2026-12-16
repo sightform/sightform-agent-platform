@@ -23,6 +23,62 @@ beforeAll(() => {
 });
 
 describe("agent run", () => {
+  it("stops a tool after its grant cap and tells the model to answer", async () => {
+    const store = createMemoryStore();
+    await store.org.save({ name: "Sightform", dailyCapUsd: 25, defaultRunCapUsd: 1, traceRetentionDays: 14, paused: false });
+    const { MOCK_CONNECTOR } = await import("@/mcp/mock-server");
+    await store.connectors.save(MOCK_CONNECTOR);
+    const agent = await store.agents.create({
+      name: "Capped",
+      instructions: "Read once.",
+      model: { provider: "fake", model: "fake-1" },
+      tools: [{ connectorId: "mock", tool: "lookup_note", mode: "auto", maxCalls: 1 }],
+      limits: { maxSteps: 4, maxUsdPerRun: 10, maxUsdPerDay: 25 },
+      status: "active",
+    });
+    const run = await store.runs.create({ agentId: agent.id, agentVersion: agent.version, agentVersionId: agent.publishedVersionId, trigger: "manual", input: "Go" });
+    let turn = 0;
+    const model = new MockLanguageModelV3({
+      provider: "fake",
+      modelId: "fake-1",
+      doGenerate: async () => {
+        turn += 1;
+        if (turn < 3) {
+          return {
+            content: [{ type: "tool-call" as const, toolCallId: `call-${turn}`, toolName: "lookup_note", input: "{\"id\":\"n1\"}" }],
+            finishReason: { unified: "tool-calls" as const, raw: undefined },
+            usage: { inputTokens: { total: 1, noCache: 1, cacheRead: 0, cacheWrite: 0 }, outputTokens: { total: 1, text: 1, reasoning: 0 } },
+            warnings: [],
+          };
+        }
+        return {
+          content: [{ type: "text" as const, text: "Enough." }],
+          finishReason: { unified: "stop" as const, raw: undefined },
+          usage: { inputTokens: { total: 1, noCache: 1, cacheRead: 0, cacheWrite: 0 }, outputTokens: { total: 1, text: 1, reasoning: 0 } },
+          warnings: [],
+        };
+      },
+    });
+    const models: ModelProvider = {
+      id: "mock",
+      async getModel() {
+        return model as unknown as LanguageModel;
+      },
+      async listModels() {
+        return [];
+      },
+      price() {
+        return { inUsdPer1M: 0, outUsdPer1M: 0 };
+      },
+    };
+    const finished = await executeAgentRun(run.id, { store, models });
+    expect(finished?.status).toBe("succeeded");
+    const tools = (await store.runs.steps(run.id)).filter((step) => step.kind === "tool");
+    expect(tools).toHaveLength(2);
+    expect(JSON.stringify(tools[0])).toContain("Mock note");
+    expect(tools[1]?.kind === "tool" && tools[1].call.error).toMatch(/budget of 1 calls for this run is used up/);
+  });
+
   it("answers from the steps it has when the last step cannot call tools", async () => {
     const store = createMemoryStore();
     await store.org.save({ name: "Sightform", dailyCapUsd: 25, defaultRunCapUsd: 1, traceRetentionDays: 14, paused: false });

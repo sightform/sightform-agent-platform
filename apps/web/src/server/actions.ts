@@ -104,9 +104,22 @@ function parseAllowlist(value: string): string[] {
   return [...new Set(value.split(/[\s,]+/).map((item) => item.trim().toLowerCase().replace(/^\.+|\.+$/g, "")).filter(Boolean))];
 }
 
+function parseCaps(formData: FormData): Map<string, number> {
+  const caps = new Map<string, number>();
+  for (const [key, value] of formData.entries()) {
+    if (!key.startsWith("toolCap:")) continue;
+    const raw = String(value).trim();
+    if (!raw) continue;
+    const cap = Number(raw);
+    if (Number.isInteger(cap) && cap >= 1) caps.set(key.slice("toolCap:".length), cap);
+  }
+  return caps;
+}
+
 function parseGrants(formData: FormData): ToolGrant[] {
   const modes = new Set<GrantMode>(["auto", "approve", "deny"]);
   const allowlist = parseAllowlist(String(formData.get("webAllowlist") ?? ""));
+  const caps = parseCaps(formData);
   return formData.getAll("grantMode").map(String).flatMap((value) => {
     const colon = value.lastIndexOf(":");
     if (colon <= 0) return [];
@@ -118,6 +131,8 @@ function parseGrants(formData: FormData): ToolGrant[] {
     const tool = pair.slice(slash + 1);
     const grant: ToolGrant = mode === "inherit" ? { connectorId, tool } : { connectorId, tool, mode: mode as GrantMode };
     if (mode !== "inherit" && !modes.has(mode as GrantMode)) return [];
+    const maxCalls = caps.get(`${connectorId}/${tool}`);
+    if (maxCalls) grant.maxCalls = maxCalls;
     if (connectorId === "web" && tool === "web_fetch") return [{ ...grant, allowlist }];
     return [grant];
   });

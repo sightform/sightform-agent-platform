@@ -26,6 +26,15 @@ export function GrantModeFields({
                 <option value={`${connector.id}/${tool.name}:approve`}>Approve</option>
                 <option value={`${connector.id}/${tool.name}:deny`}>Deny</option>
               </select>
+              <input
+                name={`toolCap:${connector.id}/${tool.name}`}
+                aria-label={`${tool.name} max calls`}
+                defaultValue={grant?.maxCalls ?? ""}
+                inputMode="numeric"
+                placeholder="No cap"
+                className="sf-field"
+                disabled={disabled}
+              />
               {connector.id === "web" && tool.name === "web_fetch" ? (
                 <input
                   name="webAllowlist"
