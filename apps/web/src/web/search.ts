@@ -22,18 +22,83 @@ export function createSearchProvider(env: NodeJS.ProcessEnv = process.env, fetch
   throw new Error(`SEARCH_PROVIDER ${name} is not implemented. Use searxng.`);
 }
 
+/** Headers this image's botdetection expects even when the caller is on the Compose network. */
+export const SEARXNG_INTERNAL_HEADERS = {
+  Accept: "application/json",
+  "X-Real-IP": "127.0.0.1",
+  "X-Forwarded-For": "127.0.0.1",
+};
+
 export function createSearxngSearch(baseUrl: string, fetchImpl: typeof fetch = fetch): SearchProvider {
   const base = baseUrl.replace(/\/$/, "");
   return {
     async search(query, maxResults) {
+      await noteActiveEngines(base, fetchImpl);
       const url = new URL("/search", `${base}/`);
       url.searchParams.set("q", query);
       url.searchParams.set("format", "json");
-      const response = await fetchImpl(url, { signal: AbortSignal.timeout(12_000) });
+      const response = await fetchImpl(url, { signal: AbortSignal.timeout(12_000), headers: SEARXNG_INTERNAL_HEADERS });
       if (!response.ok) throw new Error(`SearXNG returned ${response.status}`);
       return parseSearxng(await response.json(), maxResults);
     },
   };
+}
+
+export function emptySearchError(parsed: SearchResponse): string | null {
+  if (parsed.results.length > 0) return null;
+  const detail = parsed.failed.length > 0 ? parsed.failed.map((item) => `${item.engine} (${item.reason})`).join(", ") : "none answered";
+  return `all engines failed: ${detail}`;
+}
+
+export interface ConfigEngine {
+  name: string;
+  enabled?: boolean;
+  inactive?: boolean;
+}
+
+/** Engines the /config endpoint reports as loaded and turned on. */
+export function activeEnginesFromConfig(body: unknown): string[] {
+  const record = body && typeof body === "object" ? (body as Record<string, unknown>) : {};
+  const rows = Array.isArray(record.engines) ? record.engines : [];
+  const names: string[] = [];
+  for (const row of rows) {
+    if (!row || typeof row !== "object") continue;
+    const engine = row as ConfigEngine;
+    if (typeof engine.name !== "string" || !engine.name) continue;
+    if (engine.inactive === true || engine.enabled === false) continue;
+    names.push(engine.name);
+  }
+  return [...new Set(names)].sort();
+}
+
+let notedEngines = false;
+let warnedEngines = false;
+
+/** One success line per process, from SearXNG /config. A down instance does not throw. */
+export async function noteActiveEngines(baseUrl: string, fetchImpl: typeof fetch = fetch): Promise<string[] | null> {
+  if (notedEngines) return null;
+  try {
+    const names = await readActiveEngines(baseUrl, fetchImpl);
+    notedEngines = true;
+    console.info(JSON.stringify({ level: "info", msg: "SearXNG engines", engines: names.join(", ") }));
+    return names;
+  } catch (error) {
+    if (!warnedEngines) {
+      warnedEngines = true;
+      const message = error instanceof Error ? error.message : "SearXNG config was not read";
+      console.info(JSON.stringify({ level: "error", msg: "SearXNG config was not read", error: message }));
+    }
+    return null;
+  }
+}
+
+export async function readActiveEngines(baseUrl: string, fetchImpl: typeof fetch = fetch): Promise<string[]> {
+  const response = await fetchImpl(new URL("/config", baseUrl.replace(/\/$/, "") + "/"), {
+    signal: AbortSignal.timeout(3_000),
+    headers: SEARXNG_INTERNAL_HEADERS,
+  });
+  if (!response.ok) throw new Error(`SearXNG config returned ${response.status}`);
+  return activeEnginesFromConfig(await response.json());
 }
 
 export function parseSearxng(body: unknown, maxResults: number): SearchResponse {

@@ -8,7 +8,7 @@ import { costUsd, sumStepCosts } from "@/domain/cost";
 import { APPROVAL_TIMEOUT_MESSAGE, DEFAULT_MAX_STEPS, PAUSE_ALL_MESSAGE } from "@/domain/types";
 import { createMemoryStore } from "@/db/memory-store";
 import { mockTurn, type ModelProvider } from "@/seams/model";
-import { executeAgentRun } from "./execute";
+import { executeAgentRun, PARTIAL_RESULTS_NOTE } from "./execute";
 import { outputLimitMessage } from "./output-tokens";
 
 const exporter = new InMemorySpanExporter();
@@ -23,6 +23,65 @@ beforeAll(() => {
 });
 
 describe("agent run", () => {
+  it("answers from the steps it has when the last step cannot call tools", async () => {
+    const store = createMemoryStore();
+    await store.org.save({ name: "Sightform", dailyCapUsd: 25, defaultRunCapUsd: 1, traceRetentionDays: 14, paused: false });
+    const { MOCK_CONNECTOR } = await import("@/mcp/mock-server");
+    await store.connectors.save(MOCK_CONNECTOR);
+    const agent = await store.agents.create({
+      name: "Loop",
+      instructions: "Keep searching.",
+      model: { provider: "fake", model: "fake-1" },
+      tools: [{ connectorId: "mock", tool: "lookup_note", mode: "auto" }],
+      limits: { maxSteps: 2, maxUsdPerRun: 10, maxUsdPerDay: 25 },
+      status: "active",
+    });
+    const run = await store.runs.create({ agentId: agent.id, agentVersion: 1, trigger: "manual", input: "Go" });
+    let sawTools = false;
+    const model = new MockLanguageModelV3({
+      provider: "fake",
+      modelId: "fake-1",
+      doGenerate: async (options) => {
+        const offered = toolCount(options);
+        if (offered > 0) sawTools = true;
+        if (offered > 0) {
+          return {
+            content: [{ type: "tool-call" as const, toolCallId: "call-1", toolName: "lookup_note", input: "{\"id\":\"n1\"}" }],
+            finishReason: { unified: "tool-calls" as const, raw: undefined },
+            usage: { inputTokens: { total: 1, noCache: 1, cacheRead: 0, cacheWrite: 0 }, outputTokens: { total: 1, text: 1, reasoning: 0 } },
+            warnings: [],
+          };
+        }
+        return {
+          content: [{ type: "text" as const, text: "One note so far." }],
+          finishReason: { unified: "stop" as const, raw: undefined },
+          usage: { inputTokens: { total: 1, noCache: 1, cacheRead: 0, cacheWrite: 0 }, outputTokens: { total: 1, text: 1, reasoning: 0 } },
+          warnings: [],
+        };
+      },
+    });
+    const models: ModelProvider = {
+      id: "mock",
+      async getModel() {
+        return model as unknown as LanguageModel;
+      },
+      async listModels() {
+        return [];
+      },
+      price() {
+        return { inUsdPer1M: 0, outUsdPer1M: 0 };
+      },
+    };
+    const finished = await executeAgentRun(run.id, { store, models });
+    expect(sawTools).toBe(true);
+    expect(finished?.status).toBe("succeeded");
+    expect(finished?.error).toBeFalsy();
+    expect(finished?.output).toContain("One note so far.");
+    expect(finished?.output).toContain(PARTIAL_RESULTS_NOTE);
+    const steps = await store.runs.steps(run.id);
+    expect(steps.filter((step) => step.kind === "tool")).toHaveLength(1);
+  });
+
   it("keeps vendor SDKs out of the runtime file", () => {
     const source = readFileSync(new URL("./execute.ts", import.meta.url), "utf8");
     expect(source.includes("@ai-sdk/")).toBe(false);
@@ -551,6 +610,12 @@ describe("agent run", () => {
     expect(steps.some((step) => step.kind === "error" && step.message === outputLimitMessage(256))).toBe(true);
   });
 });
+
+function toolCount(options: { tools?: unknown }): number {
+  if (!options.tools) return 0;
+  if (Array.isArray(options.tools)) return options.tools.length;
+  return Object.keys(options.tools as object).length;
+}
 
 async function fixture(opts: {
   cap: number;

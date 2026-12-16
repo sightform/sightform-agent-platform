@@ -1,5 +1,10 @@
 # Internal SearXNG. SEARXNG_SECRET overwrites secret_key at process start.
 # The value below is the upstream placeholder, not a deployed secret.
+#
+# keep_only drops every other default engine. Each engine below also sets
+# disabled: false and inactive: false, because several of these are off or
+# not loaded in the image defaults. Wikipedia and Wikidata only join the
+# result list when display_type includes "list".
 use_default_settings:
   engines:
     keep_only:
@@ -10,6 +15,9 @@ use_default_settings:
       - startpage
       - mojeek
       - wikipedia
+      - wikidata
+      - qwant
+      - yahoo
 
 general:
   instance_name: "Sightform"
@@ -30,16 +38,44 @@ server:
 
 engines:
   - name: google
+    disabled: false
+    inactive: false
     timeout: 3.0
   - name: bing
+    disabled: false
+    inactive: false
     timeout: 3.0
   - name: duckduckgo
+    disabled: false
+    inactive: false
     timeout: 3.0
   - name: brave
+    disabled: false
+    inactive: false
     timeout: 3.0
   - name: startpage
+    disabled: false
+    inactive: false
     timeout: 3.0
   - name: mojeek
+    disabled: false
+    inactive: false
     timeout: 3.0
   - name: wikipedia
+    disabled: false
+    inactive: false
     timeout: 4.0
+    display_type: ["infobox", "list"]
+  - name: wikidata
+    disabled: false
+    inactive: false
+    timeout: 4.0
+    display_type: ["infobox", "list"]
+  - name: qwant
+    disabled: false
+    inactive: false
+    timeout: 3.0
+  - name: yahoo
+    disabled: false
+    inactive: false
+    timeout: 3.0

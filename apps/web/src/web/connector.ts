@@ -1,6 +1,6 @@
 import type { Connector, ConnectorTool } from "@/domain/types";
 import { fetchPublic, type PublicFetchDeps } from "@/web/fetch";
-import { createSearchProvider, type SearchProvider } from "@/web/search";
+import { createSearchProvider, emptySearchError, type SearchProvider } from "@/web/search";
 
 export const WEB_CONNECTOR_ID = "web";
 
@@ -64,7 +64,10 @@ export async function callWebTool(
     const max = typeof record.max_results === "number" ? record.max_results : 5;
     try {
       const search = deps.search ?? createSearchProvider();
-      return { result: await search.search(query, max) };
+      const parsed = await search.search(query, max);
+      const failed = emptySearchError(parsed);
+      if (failed) return { error: failed };
+      return { result: parsed };
     } catch (error) {
       return { error: error instanceof Error ? error.message : "Search failed" };
     }

@@ -180,7 +180,13 @@ A public server you can try without an account is `https://www.anahana.com/mcp`.
 
 ## Web search
 
-SearXNG runs as `searxng` on the Compose network only. The image is `searxng/searxng:2026.9.29-4e2c1ea7f`. No host port is published. The container is limited to 256 MB. `docker/searxng/settings.yml` turns JSON on, turns the limiter off, and keeps google, bing, duckduckgo, brave, startpage, mojeek, and wikipedia, each with a timeout of about 3 to 4 seconds. `SEARXNG_SECRET` overwrites `server.secret_key` when the process starts. Compose defaults it to a local placeholder. Replace it before a real deploy. The file in git keeps the upstream placeholder, not that value.
+SearXNG runs as `searxng` on the Compose network only. The image is `searxng/searxng:2026.9.29-4e2c1ea7f`. No host port is published. The container is limited to 256 MB. `docker/searxng/settings.yml` turns JSON on, turns the limiter off, and keeps only google, bing, duckduckgo, brave, startpage, mojeek, wikipedia, wikidata, qwant, and yahoo. Each of those is explicitly `disabled: false` and `inactive: false`, because the image leaves several of them off or unloaded. Wikipedia and Wikidata include `list` in `display_type` so they show up in the result list, not only as an infobox. Each timeout is about 3 to 4 seconds. The first search reads `/config` and logs the engines that are actually on. If every engine fails, `web_search` returns `all engines failed:` with each name and reason instead of an empty result.
+
+`docker/searxng/limiter.toml` trusts the private Compose ranges and passes them, which is the botdetection setup for an internal instance. `web_search` and the healthcheck also send `X-Real-IP` and `X-Forwarded-For`. Without those headers this image logs that they are missing. `SEARXNG_SECRET` overwrites `server.secret_key` when the process starts. Compose defaults it to a local placeholder. Replace it before a real deploy. The settings file in git keeps the upstream placeholder, not that value.
+
+An install that already ran the previous settings file needs the searxng container recreated so it remounts `settings.yml` and `limiter.toml`: `docker compose up -d searxng`. No new environment variable.
+
+Job scout is told to use at most 3 searches and 3 fetches, then summarize. Its step cap is 8, which leaves a model step for that summary after the tool calls. The last allowed step of any run is made with tools turned off, and the run succeeds with a partial-results note instead of failing for the step limit. The seed updates Job scout only when the live version is still the original mock grant or the previous web seed, and only when the editable row matches that live version. An unpublished draft, including one whose model was switched to the local model while the published version is still mock, is left as it is and is not copied into a second agent.
 
 The web app calls it at `SEARXNG_URL` (`http://searxng:8080` in Compose). `SEARCH_PROVIDER=searxng` is the only search implementation. The `SearchProvider` interface is the place a paid API, such as Brave Search, would plug in later. Agents keep calling `web_search` and `web_fetch` either way.
 
@@ -190,7 +196,7 @@ The web app calls it at `SEARXNG_URL` (`http://searxng:8080` in Compose). `SEARC
 
 An empty allowlist is an outbound action. If the agent also has a tool that reads private data (anything that is not the Web connector), the builder warns, and a fetch that runs after that private or tainted context waits for approval. The card names the sources. An agent with only web tools, or with a non-empty allowlist, fetches without that approval.
 
-Job scout uses `web_search` and `web_fetch` with an empty allowlist. Its schedule is `0 7 * * *` in `America/Chicago`. The seed rewrites it only while the grant is still the original mock `lookup_note`. An owner-changed grant is left alone, including its schedule.
+Job scout uses `web_search` and `web_fetch` with an empty allowlist. Its schedule is `0 7 * * *` in `America/Chicago`. The instructions cap it at 3 searches and 3 fetches. The seed rewrites it only while the live grant is still the original mock `lookup_note` or the previous web seed, and only when there is no unpublished draft. An owner-changed grant or a saved draft is left alone.
 
 ## Gmail drafts
 

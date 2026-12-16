@@ -179,12 +179,14 @@ async function runLoop(runId: string, deps: ExecuteDeps, span: Span): Promise<Ru
       let finish = "";
       let calls: ToolRequest[] = [];
       try {
+        const forceSummary = step === snapshot.limits.maxSteps - 1;
+        const stepTools = forceSummary ? {} : tools;
         const result = await generateText({
           model,
           system: systemWithPreamble(snapshot.instructions),
           messages,
           maxOutputTokens,
-          ...(Object.keys(tools).length > 0 ? { tools } : {}),
+          ...(Object.keys(stepTools).length > 0 ? { tools: stepTools } : {}),
         });
         text = result.text;
         tokensIn = result.usage.inputTokens ?? 0;
@@ -217,15 +219,17 @@ async function runLoop(runId: string, deps: ExecuteDeps, span: Span): Promise<Ru
         tokensOut: run.tokensOut + tokensOut,
       });
       const over = spent > snapshot.limits.maxUsdPerRun + 1e-9;
-      if (calls.length === 0 && !text.trim() && finish === "length") {
+      const forceSummary = step === snapshot.limits.maxSteps - 1;
+      if (!forceSummary && calls.length === 0 && !text.trim() && finish === "length") {
         const message = outputLimitMessage(maxOutputTokens);
         await store.runs.appendStep(run.id, { kind: "error", message, ms: 0, startedAt: ended, endedAt: ended });
         return fail(store, run.id, message);
       }
-      if (calls.length === 0 || over) {
+      if (forceSummary || calls.length === 0 || over) {
+        const output = forceSummary && !over ? partialAnswer(text) : text;
         const finished = await store.runs.update(run.id, {
           status: over ? "budget_exceeded" : "succeeded",
-          output: text,
+          output,
           endedAt: ended,
           error: over ? "Run cap exceeded after the model call" : undefined,
         });
@@ -317,6 +321,14 @@ function schemaFor(name: string): Record<string, unknown> {
     properties: { id: { type: "string" } },
     additionalProperties: true,
   };
+}
+
+export const PARTIAL_RESULTS_NOTE =
+  "Partial results: the step limit was reached, so this answer uses only the steps already gathered.";
+
+function partialAnswer(text: string): string {
+  const body = text.trim();
+  return body ? `${body}\n\n${PARTIAL_RESULTS_NOTE}` : PARTIAL_RESULTS_NOTE;
 }
 
 function idempotencyKey(runId: string, toolCallId: string): string {

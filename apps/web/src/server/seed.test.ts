@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { createMemoryStore } from "@/db/memory-store";
 import { GMAIL_TOOLS } from "@/gmail/gmail";
-import { JOB_SCOUT_GRANTS, seedJobHunt, stillMockFallback } from "./seed";
+import { JOB_SCOUT_GRANTS, JOB_SCOUT_INSTRUCTIONS, PREVIOUS_JOB_SCOUT_INSTRUCTIONS, seedJobHunt, stillMockFallback } from "./seed";
 
 describe("job-hunt seed", () => {
   it("creates the three showcase agents once", async () => {
@@ -111,31 +111,55 @@ describe("job-hunt seed", () => {
     expect(freshAgents(await fresh.agents.list(), "Outreach drafter")).toEqual([{ connectorId: "gmail", tool: "create_draft", mode: "approve" }]);
   });
 
-  it("rewrites Job scout only while it still has the original mock grant", async () => {
+  it("rewrites an unmodified Job scout and leaves an unpublished draft alone", async () => {
     const store = createMemoryStore();
-    await seedJobHunt(store);
-    const scout = (await store.agents.list()).find((agent) => agent.name === "Job scout");
-    const version = scout?.version;
-    await seedJobHunt(store);
-    expect((await store.agents.get(scout!.id))?.version).toBe(version);
-    await store.agents.update(scout!.id, {
-      tools: [{ connectorId: "mock", tool: "lookup_note", mode: "deny" }],
-      triggers: [{ kind: "schedule", cron: "0 9 * * *", tz: "UTC" }],
-    });
-    await seedJobHunt(store);
-    const kept = await store.agents.get(scout!.id);
-    expect(kept?.tools).toEqual([{ connectorId: "mock", tool: "lookup_note", mode: "deny" }]);
-    expect(kept?.triggers[0]).toMatchObject({ cron: "0 9 * * *", tz: "UTC" });
-    await store.agents.update(scout!.id, {
+    const original = await store.agents.create({
+      name: "Job scout",
+      instructions: "Search for new postings and summarize the ones that fit. Do not contact anyone.",
+      model: { provider: "mock", model: "mock-small" },
       tools: [{ connectorId: "mock", tool: "lookup_note" }],
-      triggers: [{ kind: "schedule", cron: "0 7 * * *", tz: "UTC" }],
-      instructions: "Old scout.",
+      triggers: [{ kind: "schedule", cron: "0 7 * * *", tz: "UTC", input: "Search for new postings." }],
+      limits: { maxSteps: 4, maxUsdPerRun: 1, maxUsdPerDay: 25 },
+      status: "active",
     });
     await seedJobHunt(store);
-    const moved = await store.agents.get(scout!.id);
-    expect(moved?.tools).toEqual(JOB_SCOUT_GRANTS);
-    expect(moved?.triggers[0]).toMatchObject({ tz: "America/Chicago" });
-    expect(moved?.instructions).toMatch(/Never contact anyone/);
+    const seeded = await store.agents.get(original.id);
+    expect(seeded?.tools).toEqual(JOB_SCOUT_GRANTS);
+    expect(seeded?.instructions).toBe(JOB_SCOUT_INSTRUCTIONS);
+    expect(seeded?.triggers[0]).toMatchObject({ tz: "America/Chicago" });
+    expect(seeded?.limits.maxSteps).toBeGreaterThanOrEqual(8);
+    const version = seeded?.version;
+    await seedJobHunt(store);
+    expect((await store.agents.get(original.id))?.version).toBe(version);
+    expect((await store.agents.list()).filter((agent) => agent.name === "Job scout")).toHaveLength(1);
+
+    await store.agents.update(original.id, { model: { provider: "llamacpp", model: "local" } });
+    const drafted = await store.agents.get(original.id);
+    await seedJobHunt(store);
+    const left = await store.agents.get(original.id);
+    expect(left?.model).toEqual({ provider: "llamacpp", model: "local" });
+    expect(left?.publishedVersionId).toBe(drafted?.publishedVersionId);
+    expect(left?.instructions).toBe(JOB_SCOUT_INSTRUCTIONS);
+    expect((await store.agents.list()).filter((agent) => agent.name === "Job scout")).toHaveLength(1);
+  });
+
+  it("tightens the previous web seed and leaves a customized instruction alone", async () => {
+    const store = createMemoryStore();
+    const scout = await store.agents.create({
+      name: "Job scout",
+      instructions: PREVIOUS_JOB_SCOUT_INSTRUCTIONS,
+      model: { provider: "mock", model: "mock-small" },
+      tools: JOB_SCOUT_GRANTS,
+      triggers: [{ kind: "schedule", cron: "0 7 * * *", tz: "America/Chicago", input: "Search for new postings matching the role and keywords." }],
+      limits: { maxSteps: 8, maxUsdPerRun: 1, maxUsdPerDay: 25 },
+      status: "active",
+    });
+    await seedJobHunt(store);
+    expect((await store.agents.get(scout.id))?.instructions).toMatch(/at most 3 web searches/);
+    await store.agents.update(scout.id, { instructions: "Owner wording." });
+    await store.agents.activate(scout.id);
+    await seedJobHunt(store);
+    expect((await store.agents.get(scout.id))?.instructions).toBe("Owner wording.");
   });
 });
 
