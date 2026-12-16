@@ -1,6 +1,7 @@
 import { redirect } from "next/navigation";
 import { Button, PageHeader } from "@sightform/ui";
-import { canWrite, DEFAULT_MAX_STEPS } from "@/domain/types";
+import { DEFAULT_MAX_STEPS } from "@/domain/types";
+import { allows } from "@/server/access";
 import { GrantModeFields } from "@/components/grant-modes";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -15,7 +16,7 @@ export const dynamic = "force-dynamic";
 export default async function NewAgentPage({ searchParams }: { searchParams: Promise<{ error?: string }> }) {
   const session = await currentSession();
   if (!session) redirect("/login");
-  if (!canWrite(session.role)) redirect("/agents?error=You%20cannot%20create%20agents");
+  if (!allows(session.role, "writeAgents")) redirect("/agents?error=You%20cannot%20create%20agents");
   const { error } = await searchParams;
   const store = await getStore();
   const [listed, org, connectors] = await Promise.all([readModelList(getModels()), store.org.get(), store.connectors.list()]);

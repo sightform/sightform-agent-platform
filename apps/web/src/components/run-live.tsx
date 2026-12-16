@@ -10,7 +10,7 @@ import { draftApprovalPreview } from "@/gmail/preview";
 import { decideApprovalAction, resolveUnknownAction } from "@/server/actions";
 import type { RunView } from "@/server/view";
 
-export function RunLive({ initial, embedded = false }: { initial: RunView; embedded?: boolean }) {
+export function RunLive({ initial, embedded = false, canDecide = true }: { initial: RunView; embedded?: boolean; canDecide?: boolean }) {
   const [data, setData] = useState(initial);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const status = data.run.status;
@@ -102,7 +102,7 @@ export function RunLive({ initial, embedded = false }: { initial: RunView; embed
       </ol>
       {selected ? <StepInspector step={selected} traceId={data.run.traceId} traceHref={data.run.traceHref} /> : null}
       </div>
-      {data.pendingApproval ? (
+      {canDecide && data.pendingApproval ? (
         <form action={decideApprovalAction} className="sf-plate mt-4 grid gap-3 p-4">
           <h2 className="text-[16px] text-lg-ink">Waiting for approval</h2>
           <p className="text-[14px] text-lg-body">

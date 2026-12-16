@@ -1,5 +1,8 @@
 import Link from "next/link";
+import { redirect } from "next/navigation";
 import { Button, PageHeader } from "@sightform/ui";
+import { allows } from "@/server/access";
+import { currentSession } from "@/server/session";
 import { formatUsd, formatWhen } from "@/domain/cost";
 import type { Run } from "@/domain/types";
 import { SearchField } from "@sightform/ui";
@@ -9,6 +12,10 @@ export const dynamic = "force-dynamic";
 
 export default async function AgentsPage({ searchParams }: { searchParams: Promise<{ q?: string; status?: string; error?: string }> }) {
   const { q = "", status = "", error } = await searchParams;
+  const session = await currentSession();
+  if (!session) redirect("/login");
+  if (!allows(session.role, "readAgents")) redirect("/runs?error=Agents%20are%20not%20available%20for%20this%20role");
+  const canCreate = allows(session.role, "writeAgents");
   const store = await getStore();
   const [org, agents, runs, pending] = await Promise.all([store.org.get(), store.agents.list(), store.runs.list(), store.approvals.pending()]);
   const query = q.trim().toLowerCase();
@@ -30,9 +37,11 @@ export default async function AgentsPage({ searchParams }: { searchParams: Promi
         title="Agents"
         subtitle="Every agent on this install."
         actions={
-          <Button asChild variant="black" size="sm">
-            <Link href="/agents/new">New agent</Link>
-          </Button>
+          canCreate ? (
+            <Button asChild variant="black" size="sm">
+              <Link href="/agents/new">New agent</Link>
+            </Button>
+          ) : null
         }
       />
       {error ? <p className="sf-plate mt-4 px-4 py-3 text-[13px]">{error}</p> : null}
@@ -67,9 +76,11 @@ export default async function AgentsPage({ searchParams }: { searchParams: Promi
           <div>
             <p className="text-[16px] text-lg-ink">No agents yet.</p>
             <p className="mt-1 text-[13px] text-lg-muted">Create one, then run it by hand.</p>
-            <Button asChild variant="ghost" size="sm" className="mt-4">
-              <Link href="/agents/new">New agent</Link>
-            </Button>
+            {canCreate ? (
+              <Button asChild variant="ghost" size="sm" className="mt-4">
+                <Link href="/agents/new">New agent</Link>
+              </Button>
+            ) : null}
           </div>
         </div>
       ) : shown.length === 0 ? (

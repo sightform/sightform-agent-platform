@@ -6,7 +6,9 @@ Licensed under the PolyForm Shield License 1.0.0, see LICENSE.
 
 A single-tenant base a client runs inside their own stack. People create agents, run them by hand, and read the step timeline and cost. The UI is the same on every install. Only four adapters change.
 
-This repository is M0 through M5: the shell, local login, traces, runs, an MCP gateway, approvals, a Gmail draft connector, and an owner Ops page. M6, the Platform Guide, is not in this tree. Each agent has a tool allowlist. A tool that sends, spends, or deletes waits for a person. Connectors are streamable HTTP MCP servers, plus a native Gmail connector that saves drafts and does not send. The in-process mock (`mock://local`) remains for tests and the job-hunt seed.
+Roles live in this install's store. An owner invites a member by email and is shown a one-time password once; nothing is emailed. A builder creates, edits, tests, and activates agents. An approver sees runs and decides approvals. A viewer can read agents and runs. The owner keeps members, settings, connectors, Ops, and pause-all. The last owner cannot be removed or demoted. A later OIDC adapter only has to prove the email; the role stays here. Each approval records the user who decided it.
+
+This repository is M0 through M5: the shell, local login, traces, runs, an MCP gateway, approvals, a Gmail draft connector, members, and an owner Ops page. M6, the Platform Guide, is not in this tree. Each agent has a tool allowlist. A tool that sends, spends, or deletes waits for a person. Connectors are streamable HTTP MCP servers, plus a native Gmail connector that saves drafts and does not send. The in-process mock (`mock://local`) remains for tests and the job-hunt seed.
 
 ## Run it locally
 

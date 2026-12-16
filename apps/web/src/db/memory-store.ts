@@ -68,6 +68,18 @@ export function createMemoryStore(): Store {
         users.push(user);
         return strip(user);
       },
+      async setRole(id, role) {
+        const user = users.find((item) => item.id === id);
+        if (!user) throw new Error(`User ${id} not found`);
+        user.role = role;
+        return strip(user);
+      },
+      async remove(id) {
+        const index = users.findIndex((item) => item.id === id);
+        if (index < 0) return false;
+        users.splice(index, 1);
+        return true;
+      },
       async verifyPassword(email, password) {
         const user = users.find((item) => item.email === email.trim().toLowerCase());
         if (!user || !verifyPassword(password, user.passwordHash)) return null;

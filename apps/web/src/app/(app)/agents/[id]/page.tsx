@@ -1,8 +1,9 @@
 import Link from "next/link";
-import { notFound } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
 import { Button, PageHeader } from "@sightform/ui";
 import { formatUsd, formatWhen } from "@/domain/cost";
 import { canWrite, type Trigger } from "@/domain/types";
+import { allows } from "@/server/access";
 import { blastRadiusWarning } from "@/gateway/policy";
 import { createEnvSecretStore } from "@/seams/secrets";
 import { WEBHOOK_SECRET_REF } from "@/triggers/webhook";
@@ -38,6 +39,8 @@ export default async function AgentPage({
     }
   }
   const session = await currentSession();
+  if (!session) redirect("/login");
+  if (!allows(session.role, "readAgents")) redirect("/runs?error=Agents%20are%20not%20available%20for%20this%20role");
   const store = await getStore();
   const agent = await store.agents.get(id);
   if (!agent) notFound();
@@ -303,7 +306,7 @@ async function TestPanel({ runId }: { runId: string }) {
   ]);
   return (
     <section className="sf-plate mt-4 max-w-3xl p-5">
-      <RunLive initial={toRunView(run, steps, agent?.name ?? "Agent", approvals, org?.otlpEndpoint)} embedded />
+        <RunLive initial={toRunView(run, steps, agent?.name ?? "Agent", approvals, org?.otlpEndpoint)} embedded canDecide={false} />
     </section>
   );
 }

@@ -51,6 +51,8 @@ export interface Store {
     list: () => Promise<User[]>;
     findByEmail: (email: string) => Promise<User | null>;
     create: (input: { email: string; role: Role; password: string }) => Promise<User>;
+    setRole: (id: ID, role: Role) => Promise<User>;
+    remove: (id: ID) => Promise<boolean>;
     verifyPassword: (email: string, password: string) => Promise<User | null>;
   };
   agents: {

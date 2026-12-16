@@ -1,25 +1,22 @@
+import { redirect } from "next/navigation";
 import { Button, PageHeader } from "@sightform/ui";
 import { formatUsd } from "@/domain/cost";
 import { loadPriceTable } from "@/config/prices";
-import { saveSettingsAction, setPauseAllAction } from "@/server/actions";
-import { getModels, getStore } from "@/server/container";
+import { changeMemberRoleAction, inviteMemberAction, removeMemberAction, saveSettingsAction, setPauseAllAction } from "@/server/actions";
+import { takeInvitePassword } from "@/server/members";
+import { getModels, getSecrets, getStore } from "@/server/container";
 import { readModelList } from "@/seams/model";
 import { createEnvSecretStore } from "@/seams/secrets";
 import { currentSession } from "@/server/session";
 
 export const dynamic = "force-dynamic";
 
-export default async function SettingsPage({ searchParams }: { searchParams: Promise<{ error?: string; saved?: string }> }) {
-  const { error, saved } = await searchParams;
+export default async function SettingsPage({ searchParams }: { searchParams: Promise<{ error?: string; saved?: string; invited?: string }> }) {
+  const { error, saved, invited } = await searchParams;
   const session = await currentSession();
-  if (session?.role !== "owner") {
-    return (
-      <div>
-        <PageHeader title="Settings" subtitle="Owner only." />
-        <p className="sf-plate mt-6 p-6 text-[14px] text-lg-muted">Settings are limited to the owner.</p>
-      </div>
-    );
-  }
+  if (!session) redirect("/login");
+  if (session.role !== "owner") redirect("/agents?error=Settings%20are%20limited%20to%20the%20owner");
+  const invitePassword = invited ? await takeInvitePassword(getSecrets(), invited) : null;
   const store = await getStore();
   const [org, users, connectors, changes] = await Promise.all([
     store.org.get(),
@@ -62,15 +59,64 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
       </section>
       <section className="sf-plate mt-4 p-5">
         <h2 className="text-[16px] text-lg-ink">Members</h2>
-        <ul className="mt-3 grid gap-2 text-[14px]">
-          {users.map((user) => (
-            <li key={user.id} className="flex justify-between gap-3">
-              <span>{user.email}</span>
-              <span className="text-lg-muted">{user.role}</span>
-            </li>
-          ))}
+        <p className="mt-2 text-[13px] text-lg-muted">Invite by email. The password is shown once. Nothing is emailed.</p>
+        {invitePassword ? (
+          <p className="mt-3 text-[14px] text-lg-ink">
+            One-time password <span className="font-num" aria-label="One-time password">{invitePassword}</span>
+          </p>
+        ) : null}
+        <form action={inviteMemberAction} className="mt-4 grid max-w-xl gap-3">
+          <label className="grid gap-1 text-[13px] text-lg-muted">
+            Email
+            <input name="email" type="email" required autoComplete="off" className="sf-field" aria-label="Invite email" />
+          </label>
+          <label className="grid gap-1 text-[13px] text-lg-muted">
+            Role
+            <select name="role" defaultValue="builder" className="sf-field" aria-label="Invite role">
+              <option value="owner">Owner</option>
+              <option value="builder">Builder</option>
+              <option value="approver">Approver</option>
+              <option value="viewer">Viewer</option>
+            </select>
+          </label>
+          <Button type="submit" variant="black">
+            Invite
+          </Button>
+        </form>
+        <ul className="mt-4 grid gap-3 text-[14px]">
+          {users.map((user) => {
+            const lastOwner = user.role === "owner" && users.filter((item) => item.role === "owner").length < 2;
+            return (
+              <li key={user.id} className="grid gap-2 border-t border-lg-hairline pt-3">
+                <span className="text-lg-ink">{user.email}</span>
+                <form action={changeMemberRoleAction} className="flex flex-wrap items-center gap-2">
+                  <input type="hidden" name="userId" value={user.id} />
+                  <select name="role" defaultValue={user.role} aria-label={`${user.email} role`} className="sf-field h-8 w-36" disabled={lastOwner}>
+                    <option value="owner">Owner</option>
+                    <option value="builder">Builder</option>
+                    <option value="approver">Approver</option>
+                    <option value="viewer">Viewer</option>
+                  </select>
+                  {lastOwner ? null : (
+                    <Button type="submit" variant="ghost" size="sm">
+                      Save role
+                    </Button>
+                  )}
+                </form>
+                {lastOwner ? (
+                  <p className="text-[12px] text-lg-muted">Last owner. Invite another owner before changing this account.</p>
+                ) : (
+                  <form action={removeMemberAction}>
+                    <input type="hidden" name="userId" value={user.id} />
+                    <Button type="submit" variant="ghost" size="sm">
+                      Remove
+                    </Button>
+                  </form>
+                )}
+              </li>
+            );
+          })}
         </ul>
-        <p className="mt-3 text-[12px] text-lg-muted">Invites are not in this version.</p>
       </section>
       <section className="sf-plate mt-4 p-5">
         <h2 className="text-[16px] text-lg-ink">Models and budgets</h2>

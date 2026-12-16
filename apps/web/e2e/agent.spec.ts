@@ -548,6 +548,75 @@ test("an interrupted Gmail draft is outcome unknown and is not sent twice", asyn
   }
 });
 
+test("an owner invites an approver who approves a tainted Gmail draft", async ({ page }) => {
+  test.setTimeout(90_000);
+  const fixture = await startGmailFixture(8876);
+  const email = "approver-e2e@sightform.test";
+  try {
+    await signIn(page);
+    await page.getByRole("link", { name: "Connectors", exact: true }).click();
+    await page.getByLabel("Name").fill("Approver mail");
+    await page.getByLabel("Auth", { exact: true }).selectOption("gmail");
+    await page.getByRole("button", { name: "Add connector" }).click();
+    const card = page.locator("li").filter({ hasText: "Approver mail" });
+    await card.getByRole("link", { name: "Sign in" }).click();
+    await expect(card.getByText("Connected", { exact: true })).toBeVisible({ timeout: 20_000 });
+
+    await page.getByRole("link", { name: "Agents", exact: true }).click();
+    await page.getByRole("link", { name: "New agent" }).first().click();
+    await page.getByLabel("Name").fill("Approver draft");
+    await page.getByLabel("Instructions").fill("Save one draft.");
+    await page.getByLabel("Trigger").selectOption("webhook");
+    const draftModes = page.getByLabel("create_draft mode");
+    for (let index = 0; index < (await draftModes.count()); index += 1) {
+      await draftModes.nth(index).selectOption({ label: "Approve" });
+    }
+    await page.getByRole("button", { name: "Activate" }).click();
+    const hookPath = (await page.getByText(/POST \/api\/hooks\//).textContent())?.replace("POST ", "").trim() ?? "";
+
+    await page.getByRole("link", { name: "Settings", exact: true }).click();
+    await page.getByLabel("Invite email").fill(email);
+    await page.getByLabel("Invite role").selectOption("approver");
+    await page.getByRole("button", { name: "Invite" }).click();
+    const password = await page.getByLabel("One-time password").innerText();
+    expect(password.length).toBeGreaterThan(8);
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.screenshot({ path: `${artifactsDir}/members-1280.png`, fullPage: true });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.screenshot({ path: `${artifactsDir}/members-390.png`, fullPage: true });
+    await page.setViewportSize({ width: 1280, height: 900 });
+
+    const body = "Outside note";
+    const timestamp = String(Math.floor(Date.now() / 1000));
+    const signature = createHmac("sha256", "webhook-secret-not-real").update(`${timestamp}.${body}`).digest("hex");
+    const hooked = await page.request.post(hookPath, {
+      data: body,
+      headers: { "x-sightform-timestamp": timestamp, "x-sightform-signature": signature, "content-type": "text/plain" },
+    });
+    expect(hooked.ok()).toBeTruthy();
+
+    await page.getByRole("button", { name: /Account/ }).click();
+    await page.getByRole("menuitem", { name: "Sign out" }).click();
+    await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible();
+    await page.getByLabel("Email").fill(email);
+    await page.getByLabel("Password").fill(password);
+    await page.getByRole("button", { name: "Sign in" }).click();
+    const waiting = page.locator("article").filter({ hasText: "Approver draft" }).filter({ hasText: "create_draft" });
+    await expect
+      .poll(async () => {
+        await page.goto("/approvals");
+        return waiting.getByText(/Taint:/).count();
+      })
+      .toBeGreaterThan(0);
+    await waiting.getByRole("button", { name: "Approve" }).click();
+    await expect(page.getByText(`Approver ${email}`)).toBeVisible({ timeout: 20_000 });
+    await expect(page.getByRole("link", { name: "Settings", exact: true })).toHaveCount(0);
+    await expect(page.getByRole("link", { name: "Ops", exact: true })).toHaveCount(0);
+  } finally {
+    await fixture.close();
+  }
+});
+
 test("an owner can change the daily cap", async ({ page }) => {
   await signIn(page);
   await viaRail(page, "Settings");

@@ -1,4 +1,6 @@
+import { redirect } from "next/navigation";
 import { Button, PageHeader } from "@sightform/ui";
+import { allows } from "@/server/access";
 import { canWrite, type Connector } from "@/domain/types";
 import { ConnectorList, type ConnectorRow } from "@/components/connector-list";
 import { Input } from "@/components/ui/input";
@@ -12,6 +14,8 @@ export const dynamic = "force-dynamic";
 
 export default async function ConnectorsPage({ searchParams }: { searchParams: Promise<{ error?: string; added?: string }> }) {
   const session = await currentSession();
+  if (!session) redirect("/login");
+  if (!allows(session.role, "connectors")) redirect("/agents?error=Connectors%20are%20limited%20to%20the%20owner");
   const { error, added } = await searchParams;
   const store = await getStore();
   const connectors = await store.connectors.list();

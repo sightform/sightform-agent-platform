@@ -98,6 +98,15 @@ function buildStore(db: DB): Store {
         await db.insert(usersTable).values(row);
         return toUser(row);
       },
+      async setRole(id, role) {
+        const [row] = await db.update(usersTable).set({ role }).where(eq(usersTable.id, id)).returning();
+        if (!row) throw new Error(`User ${id} not found`);
+        return toUser(row);
+      },
+      async remove(id) {
+        const rows = await db.delete(usersTable).where(eq(usersTable.id, id)).returning({ id: usersTable.id });
+        return rows.length > 0;
+      },
       async verifyPassword(email, password) {
         const [row] = await db.select().from(usersTable).where(eq(usersTable.email, normalizeEmail(email))).limit(1);
         if (!row || !verifyPassword(password, row.passwordHash)) return null;

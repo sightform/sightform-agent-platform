@@ -3,7 +3,7 @@
 import { randomBytes } from "node:crypto";
 import { redirect } from "next/navigation";
 import { agentDailyCapMessage, dailyCapMessage, dailyCapReached } from "@/domain/cost";
-import { canApprove, canWrite, DEFAULT_MAX_STEPS, PAUSE_ALL_MESSAGE, type GrantMode, type ModelRef, type ToolGrant, type Trigger } from "@/domain/types";
+import { DEFAULT_MAX_STEPS, PAUSE_ALL_MESSAGE, type GrantMode, type ModelRef, type Role, type ToolGrant, type Trigger } from "@/domain/types";
 import { assertStreamableUrl, mergeSyncedTools, syncStreamableHttp } from "@/mcp/http-client";
 import { disconnectGmail, GMAIL_TOOLS, isGmailConnector } from "@/gmail/gmail";
 import { clientSecretKey, connectorAuthKind, connectorBearer, disconnectOAuth, isNeedsSignIn, needsSignInMessage } from "@/mcp/oauth";
@@ -11,8 +11,16 @@ import { isEnvVarName } from "@/seams/secrets";
 import { cronValid } from "@/triggers/schedule";
 import { WEBHOOK_SECRET_REF } from "@/triggers/webhook";
 import { markUnknownDone, retryUnknownWrite } from "@/runtime/execute";
+import { authorize, type Capability } from "@/server/access";
+import { changeMemberRole, inviteMember, isRole, removeMember } from "@/server/members";
 import { getEngine, getModels, getSecrets, getStore } from "@/server/container";
 import { currentSession } from "@/server/session";
+
+function forbid(role: Role, capability: Capability, back: string): void {
+  if (!authorize(role, capability)) return;
+  const join = back.includes("?") ? "&" : "?";
+  redirect(`${back}${join}error=${encodeURIComponent("Forbidden")}`);
+}
 
 function parseModel(value: string): ModelRef | null {
   const slash = value.indexOf("/");
@@ -112,7 +120,7 @@ function parseGrants(formData: FormData): ToolGrant[] {
 export async function createAgentAction(formData: FormData): Promise<void> {
   const session = await currentSession();
   if (!session) redirect("/login");
-  if (!canWrite(session.role)) redirect("/agents?error=You%20cannot%20create%20agents");
+  forbid(session.role, "writeAgents", "/agents");
   const name = String(formData.get("name") ?? "").trim();
   const instructions = String(formData.get("instructions") ?? "").trim();
   const model = parseModel(String(formData.get("model") ?? ""));
@@ -151,7 +159,7 @@ export async function createAgentAction(formData: FormData): Promise<void> {
 export async function updateAgentAction(formData: FormData): Promise<void> {
   const session = await currentSession();
   if (!session) redirect("/login");
-  if (!canWrite(session.role)) redirect("/agents");
+  forbid(session.role, "writeAgents", "/agents");
   const id = String(formData.get("agentId") ?? "");
   const name = String(formData.get("name") ?? "").trim();
   const instructions = String(formData.get("instructions") ?? "").trim();
@@ -191,7 +199,7 @@ export async function updateAgentAction(formData: FormData): Promise<void> {
 export async function regenerateWebhookSecretAction(formData: FormData): Promise<void> {
   const session = await currentSession();
   if (!session) redirect("/login");
-  if (!canWrite(session.role)) redirect("/agents");
+  forbid(session.role, "writeAgents", "/agents");
   const id = String(formData.get("agentId") ?? "");
   const secret = randomBytes(32).toString("hex");
   const secrets = getSecrets();
@@ -203,7 +211,7 @@ export async function regenerateWebhookSecretAction(formData: FormData): Promise
 export async function setAgentStatusAction(formData: FormData): Promise<void> {
   const session = await currentSession();
   if (!session) redirect("/login");
-  if (!canWrite(session.role)) redirect("/agents");
+  forbid(session.role, "writeAgents", "/agents");
   const id = String(formData.get("agentId") ?? "");
   const status = formData.get("status") === "paused" ? "paused" : "active";
   const store = await getStore();
@@ -216,7 +224,7 @@ export async function setAgentStatusAction(formData: FormData): Promise<void> {
 export async function deleteAgentAction(formData: FormData): Promise<void> {
   const session = await currentSession();
   if (!session) redirect("/login");
-  if (!canWrite(session.role)) redirect("/agents");
+  forbid(session.role, "writeAgents", "/agents");
   const id = String(formData.get("agentId") ?? "");
   const store = await getStore();
   const current = await store.agents.get(id);
@@ -232,7 +240,7 @@ export async function deleteAgentAction(formData: FormData): Promise<void> {
 export async function runAgentAction(formData: FormData): Promise<void> {
   const session = await currentSession();
   if (!session) redirect("/login");
-  if (!canWrite(session.role)) redirect("/agents?error=You%20cannot%20run%20agents");
+  forbid(session.role, "writeAgents", "/agents");
   const agentId = String(formData.get("agentId") ?? "");
   const input = String(formData.get("input") ?? "").trim() || "Run this task.";
   const store = await getStore();
@@ -268,7 +276,7 @@ export async function runAgentAction(formData: FormData): Promise<void> {
 export async function testRunAction(formData: FormData): Promise<void> {
   const session = await currentSession();
   if (!session) redirect("/login");
-  if (!canWrite(session.role)) redirect("/agents?error=You%20cannot%20run%20agents");
+  forbid(session.role, "writeAgents", "/agents");
   const agentId = String(formData.get("agentId") ?? "");
   const input = String(formData.get("input") ?? "").trim() || "Run this task.";
   const store = await getStore();
@@ -309,7 +317,7 @@ export async function decideApprovalAction(formData: FormData): Promise<void> {
   const session = await currentSession();
   if (!session) redirect("/login");
   const runId = String(formData.get("runId") ?? "");
-  if (!canApprove(session.role)) redirect(`/runs/${runId}`);
+  forbid(session.role, "approve", `/runs/${runId}`);
   const approvalId = String(formData.get("approvalId") ?? "");
   const decision = formData.get("decision") === "rejected" ? "rejected" : "approved";
   const comment = String(formData.get("comment") ?? "").trim();
@@ -318,6 +326,39 @@ export async function decideApprovalAction(formData: FormData): Promise<void> {
   await getEngine().signalApproval({ approvalId, runId, status: decision });
   const returnTo = String(formData.get("returnTo") ?? "");
   redirect(returnTo.startsWith("/") && !returnTo.startsWith("//") ? returnTo : `/runs/${runId}`);
+}
+
+export async function inviteMemberAction(formData: FormData): Promise<void> {
+  const session = await currentSession();
+  if (!session) redirect("/login");
+  forbid(session.role, "members", "/agents");
+  const email = String(formData.get("email") ?? "");
+  const roleRaw = String(formData.get("role") ?? "");
+  if (!isRole(roleRaw)) redirect("/settings?error=Pick%20a%20role");
+  const result = await inviteMember(await getStore(), getSecrets(), { email, role: roleRaw });
+  if (!result.ok) redirect(`/settings?error=${encodeURIComponent(result.error)}`);
+  redirect(`/settings?invited=${encodeURIComponent(result.user.id)}`);
+}
+
+export async function changeMemberRoleAction(formData: FormData): Promise<void> {
+  const session = await currentSession();
+  if (!session) redirect("/login");
+  forbid(session.role, "members", "/agents");
+  const userId = String(formData.get("userId") ?? "");
+  const roleRaw = String(formData.get("role") ?? "");
+  if (!isRole(roleRaw)) redirect("/settings?error=Pick%20a%20role");
+  const result = await changeMemberRole(await getStore(), { userId, role: roleRaw });
+  if (!result.ok) redirect(`/settings?error=${encodeURIComponent(result.error)}`);
+  redirect("/settings");
+}
+
+export async function removeMemberAction(formData: FormData): Promise<void> {
+  const session = await currentSession();
+  if (!session) redirect("/login");
+  forbid(session.role, "members", "/agents");
+  const result = await removeMember(await getStore(), String(formData.get("userId") ?? ""));
+  if (!result.ok) redirect(`/settings?error=${encodeURIComponent(result.error)}`);
+  redirect("/settings");
 }
 
 export async function setPauseAllAction(formData: FormData): Promise<void> {
@@ -388,7 +429,7 @@ export async function saveSettingsAction(formData: FormData): Promise<void> {
 export async function addConnectorAction(formData: FormData): Promise<void> {
   const session = await currentSession();
   if (!session) redirect("/login");
-  if (!canWrite(session.role)) redirect("/connectors?error=You%20cannot%20add%20connectors");
+  forbid(session.role, "connectors", "/agents");
   const name = String(formData.get("name") ?? "").trim();
   const url = String(formData.get("url") ?? "").trim();
   const secretName = String(formData.get("secretName") ?? "").trim();
@@ -423,7 +464,7 @@ export async function addConnectorAction(formData: FormData): Promise<void> {
 export async function disconnectConnectorAction(formData: FormData): Promise<void> {
   const session = await currentSession();
   if (!session) redirect("/login");
-  if (!canWrite(session.role)) redirect("/connectors");
+  forbid(session.role, "connectors", "/agents");
   const id = String(formData.get("connectorId") ?? "");
   const store = await getStore();
   const connector = await store.connectors.get(id);
@@ -442,7 +483,7 @@ export async function disconnectConnectorAction(formData: FormData): Promise<voi
 export async function syncConnectorAction(formData: FormData): Promise<void> {
   const session = await currentSession();
   if (!session) redirect("/login");
-  if (!canWrite(session.role)) redirect("/connectors?error=You%20cannot%20sync%20connectors");
+  forbid(session.role, "connectors", "/agents");
   const id = String(formData.get("connectorId") ?? "");
   await syncAndSave(id);
   redirect("/connectors");
@@ -451,7 +492,7 @@ export async function syncConnectorAction(formData: FormData): Promise<void> {
 export async function setToolAllowedAction(formData: FormData): Promise<void> {
   const session = await currentSession();
   if (!session) redirect("/login");
-  if (!canWrite(session.role)) redirect("/connectors");
+  forbid(session.role, "connectors", "/agents");
   const id = String(formData.get("connectorId") ?? "");
   const toolName = String(formData.get("tool") ?? "");
   const allowed = formData.get("allowed") === "1";

@@ -2,7 +2,7 @@ import Link from "next/link";
 import { redirect } from "next/navigation";
 import { Button, PageHeader } from "@sightform/ui";
 import { formatWhen } from "@/domain/cost";
-import { canApprove } from "@/domain/types";
+import { allows } from "@/server/access";
 import { draftApprovalPreview } from "@/gmail/preview";
 import { decideApprovalAction } from "@/server/actions";
 import { getStore } from "@/server/container";
@@ -13,6 +13,7 @@ export const dynamic = "force-dynamic";
 export default async function ApprovalsPage({ searchParams }: { searchParams: Promise<{ agent?: string }> }) {
   const session = await currentSession();
   if (!session) redirect("/login");
+  if (!allows(session.role, "approve")) redirect("/runs?error=Approvals%20are%20limited%20to%20approvers");
   const { agent: agentFilter = "" } = await searchParams;
   const store = await getStore();
   const [approvals, runs, agents, users] = await Promise.all([
@@ -34,7 +35,7 @@ export default async function ApprovalsPage({ searchParams }: { searchParams: Pr
     .sort((a, b) => b.approval.createdAt.getTime() - a.approval.createdAt.getTime());
   const pending = rows.filter((row) => row.approval.status === "pending");
   const decided = rows.filter((row) => row.approval.status !== "pending");
-  const allowDecision = canApprove(session.role);
+  const allowDecision = true;
 
   return (
     <div>
@@ -68,7 +69,7 @@ export default async function ApprovalsPage({ searchParams }: { searchParams: Pr
             <p className="min-w-0 break-all font-num text-[13px] text-lg-body">{JSON.stringify(approval.args)}</p>
             <p className="text-[14px] text-lg-body">{approval.reason}</p>
             <p className="min-w-0 break-words text-[12px] text-lg-muted">
-              Requested {formatWhen(approval.createdAt)} · expires {formatWhen(approval.expiresAt)} · approver —
+              Requested {formatWhen(approval.createdAt)} · expires {formatWhen(approval.expiresAt)}
             </p>
             <p>
               <Link href={`/runs/${approval.runId}`} className="text-[13px] underline-offset-2 hover:underline">

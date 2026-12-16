@@ -1,4 +1,4 @@
-import { canWrite } from "@/domain/types";
+import { authorize } from "@/server/access";
 import { beginGmailSignIn, isGmailConnector } from "@/gmail/gmail";
 import { requestOrigin } from "@/mcp/oauth";
 import { getSecrets, getStore } from "@/server/container";
@@ -11,7 +11,7 @@ export async function GET(request: Request) {
   const session = await currentSession();
   const origin = requestOrigin(request);
   if (!session) return Response.redirect(new URL("/login", origin));
-  if (!canWrite(session.role)) return Response.redirect(new URL("/connectors?error=You%20cannot%20sign%20in%20connectors", origin));
+  if (authorize(session.role, "connectors")) return Response.redirect(new URL("/agents?error=Forbidden", origin));
   const id = new URL(request.url).searchParams.get("connectorId") || "";
   const store = await getStore();
   const connector = await store.connectors.get(id);

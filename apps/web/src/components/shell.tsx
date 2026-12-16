@@ -7,6 +7,7 @@ import { Activity, Bot, Inbox, ListTree, Plug, Settings } from "lucide-react";
 import { AppShell, Button, FeelProvider, Rail, RailItem } from "@sightform/ui";
 import { formatUsd } from "@/domain/cost";
 import type { Session } from "@/domain/types";
+import { allows } from "@/server/access";
 
 /**
  * Tactile feel is press and spring timing only.
@@ -29,6 +30,8 @@ export function Shell({
 }) {
   const path = usePathname();
   const active = (href: string) => path === href || path.startsWith(`${href}/`);
+  const role = user?.role;
+  const show = (capability: Parameters<typeof allows>[1]) => (role ? allows(role, capability) : false);
 
   const rail = (
     <Rail
@@ -37,35 +40,45 @@ export function Shell({
       footer={
         <>
           {user ? <AccountMenu user={user} orgName={orgName} /> : null}
-          <RailItem asChild active={active("/settings")} label="Settings" icon={<Settings />}>
-            <Link href="/settings">
-              <Settings aria-hidden="true" />
-            </Link>
-          </RailItem>
+          {show("settings") ? (
+            <RailItem asChild active={active("/settings")} label="Settings" icon={<Settings />}>
+              <Link href="/settings">
+                <Settings aria-hidden="true" />
+              </Link>
+            </RailItem>
+          ) : null}
         </>
       }
     >
-      <RailItem asChild active={active("/agents")} label="Agents" icon={<Bot />}>
-        <Link href="/agents">
-          <Bot aria-hidden="true" />
-        </Link>
-      </RailItem>
-      <RailItem asChild active={active("/runs")} label="Runs" icon={<ListTree />}>
-        <Link href="/runs">
-          <ListTree aria-hidden="true" />
-        </Link>
-      </RailItem>
-      <RailItem asChild active={active("/approvals")} label="Approvals" icon={<Inbox />}>
-        <Link href="/approvals">
-          <Inbox aria-hidden="true" />
-        </Link>
-      </RailItem>
-      <RailItem asChild active={active("/connectors")} label="Connectors" icon={<Plug />}>
-        <Link href="/connectors">
-          <Plug aria-hidden="true" />
-        </Link>
-      </RailItem>
-      {user?.role === "owner" ? (
+      {show("readAgents") ? (
+        <RailItem asChild active={active("/agents")} label="Agents" icon={<Bot />}>
+          <Link href="/agents">
+            <Bot aria-hidden="true" />
+          </Link>
+        </RailItem>
+      ) : null}
+      {show("readRuns") ? (
+        <RailItem asChild active={active("/runs")} label="Runs" icon={<ListTree />}>
+          <Link href="/runs">
+            <ListTree aria-hidden="true" />
+          </Link>
+        </RailItem>
+      ) : null}
+      {show("approve") ? (
+        <RailItem asChild active={active("/approvals")} label="Approvals" icon={<Inbox />}>
+          <Link href="/approvals">
+            <Inbox aria-hidden="true" />
+          </Link>
+        </RailItem>
+      ) : null}
+      {show("connectors") ? (
+        <RailItem asChild active={active("/connectors")} label="Connectors" icon={<Plug />}>
+          <Link href="/connectors">
+            <Plug aria-hidden="true" />
+          </Link>
+        </RailItem>
+      ) : null}
+      {show("ops") ? (
         <RailItem asChild active={active("/ops")} label="Ops" icon={<Activity />}>
           <Link href="/ops">
             <Activity aria-hidden="true" />
