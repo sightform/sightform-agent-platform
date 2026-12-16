@@ -36,6 +36,7 @@ import { logEvent } from "@/ops/log";
 import { recordModelError, recordRunFinished, recordToolError } from "@/otel/metrics";
 import { approvalTimeoutMs, outcomeFromWait, type WaitEvent } from "@/runtime/approval-wait";
 import { outputLimitMessage, resolveMaxOutputTokens } from "@/runtime/output-tokens";
+import { capToolResult } from "@/runtime/tool-result";
 import { sweepStaleRuns } from "@/runtime/stale";
 import type { ModelProvider } from "@/seams/model";
 import type { SecretStore } from "@/seams/secrets";
@@ -193,6 +194,19 @@ async function runLoop(runId: string, deps: ExecuteDeps, span: Span): Promise<Ru
         tokensOut = result.usage.outputTokens ?? 0;
         calls = result.toolCalls.map((call) => ({ toolCallId: call.toolCallId, toolName: call.toolName, input: call.input }));
         finish = result.finishReason;
+        if (calls.length === 0 && !text.trim() && finish === "length") {
+          const retry = await generateText({
+            model,
+            system: `${systemWithPreamble(snapshot.instructions)}\n\n${OUTPUT_LIMIT_NUDGE}`,
+            messages,
+            maxOutputTokens,
+          });
+          text = retry.text;
+          tokensIn += retry.usage.inputTokens ?? 0;
+          tokensOut += retry.usage.outputTokens ?? 0;
+          calls = retry.toolCalls.map((call) => ({ toolCallId: call.toolCallId, toolName: call.toolName, input: call.input }));
+          finish = retry.finishReason;
+        }
       } finally {
         llmSpan.end();
       }
@@ -220,7 +234,13 @@ async function runLoop(runId: string, deps: ExecuteDeps, span: Span): Promise<Ru
       });
       const over = spent > snapshot.limits.maxUsdPerRun + 1e-9;
       const forceSummary = step === snapshot.limits.maxSteps - 1;
-      if (!forceSummary && calls.length === 0 && !text.trim() && finish === "length") {
+      if (calls.length === 0 && !text.trim() && finish === "length") {
+        const hasTool = (await store.runs.steps(run.id)).some((item) => item.kind === "tool" && item.call.status !== "in_progress" && item.call.status !== "outcome_unknown");
+        if (hasTool) {
+          const finished = await store.runs.update(run.id, { status: "succeeded", output: PARTIAL_RESULTS_NOTE, endedAt: ended, error: undefined });
+          observeTerminal(finished, "info", "Run finished");
+          return finished;
+        }
         const message = outputLimitMessage(maxOutputTokens);
         await store.runs.appendStep(run.id, { kind: "error", message, ms: 0, startedAt: ended, endedAt: ended });
         return fail(store, run.id, message);
@@ -326,6 +346,8 @@ function schemaFor(name: string): Record<string, unknown> {
 export const PARTIAL_RESULTS_NOTE =
   "Partial results: the step limit was reached, so this answer uses only the steps already gathered.";
 
+export const OUTPUT_LIMIT_NUDGE = "Answer briefly from the tool results you already have. Do not call tools.";
+
 function partialAnswer(text: string): string {
   const body = text.trim();
   return body ? `${body}\n\n${PARTIAL_RESULTS_NOTE}` : PARTIAL_RESULTS_NOTE;
@@ -346,7 +368,7 @@ async function history(store: Store, run: Run): Promise<ModelMessage[]> {
     if (step.call.status === "in_progress" || step.call.status === "outcome_unknown") continue;
     const id = step.call.idempotencyKey;
     const connector = connectors.find((item) => item.id === step.call.connectorId);
-    const raw = plainText(step.call);
+    const raw = capToolResult(plainText(step.call));
     const value =
       step.call.untrusted && nonce ? fenceUntrusted(raw, taintSourceLabel(connector?.name ?? step.call.connectorId, step.call.tool), nonce) : raw;
     const toolName = step.call.connectorId === MOCK_CONNECTOR_ID ? step.call.tool : `${step.call.connectorId}__${step.call.tool}`;

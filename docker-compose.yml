@@ -102,6 +102,8 @@ services:
       LOG_FORMAT: ${LOG_FORMAT:-json}
       SEARCH_PROVIDER: searxng
       SEARXNG_URL: http://searxng:8080
+      TOOL_RESULT_MAX_CHARS: ${TOOL_RESULT_MAX_CHARS:-24000}
+      ATS_FETCH_MAX_BYTES: ${ATS_FETCH_MAX_BYTES:-8388608}
     depends_on:
       postgres:
         condition: service_healthy

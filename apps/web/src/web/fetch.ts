@@ -1,17 +1,36 @@
 import { lookup as dnsLookup } from "node:dns/promises";
 import { htmlToText } from "@/web/html";
-import { compactJobList, salvageJson } from "@/web/jobs";
+import { compactJobList, extractCompleteJobs, salvageJson } from "@/web/jobs";
 import { blockMessage, blockReason, type BlockReason } from "@/web/ssrf";
 
 export const FETCH_MAX_BYTES = 1_048_576;
+export const DEFAULT_ATS_FETCH_MAX_BYTES = 8 * 1024 * 1024;
 export const FETCH_TIMEOUT_MS = 10_000;
 export const FETCH_MAX_REDIRECTS = 3;
+
+export function atsFetchMaxBytes(env = process.env.ATS_FETCH_MAX_BYTES): number {
+  const raw = env?.trim();
+  if (!raw) return DEFAULT_ATS_FETCH_MAX_BYTES;
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed) || parsed < 1) return DEFAULT_ATS_FETCH_MAX_BYTES;
+  return Math.floor(parsed);
+}
+
+export function isAtsJobsUrl(url: URL): boolean {
+  const host = url.hostname.toLowerCase();
+  const path = url.pathname.toLowerCase();
+  if (host === "boards-api.greenhouse.io" && path.includes("/jobs")) return true;
+  if (host === "api.lever.co" && path.includes("/postings")) return true;
+  if (host === "api.ashbyhq.com" && path.includes("/posting-api/job-board")) return true;
+  return false;
+}
 
 export interface PublicFetchDeps {
   fetch?: typeof fetch;
   lookup?: (hostname: string) => Promise<string[]>;
   timeoutMs?: number;
   maxBytes?: number;
+  atsMaxBytes?: number;
   maxRedirects?: number;
   allowLoopback?: boolean;
 }
@@ -34,6 +53,7 @@ export async function fetchPublic(
   const lookup = deps.lookup ?? defaultLookup;
   const timeoutMs = deps.timeoutMs ?? FETCH_TIMEOUT_MS;
   const maxBytes = deps.maxBytes ?? FETCH_MAX_BYTES;
+  const atsMax = deps.atsMaxBytes ?? atsFetchMaxBytes();
   const maxRedirects = deps.maxRedirects ?? FETCH_MAX_REDIRECTS;
   const signal = AbortSignal.timeout(timeoutMs);
   try {
@@ -53,7 +73,7 @@ export async function fetchPublic(
         continue;
       }
       if (!response.ok) return { error: `Fetch returned ${response.status}` };
-      const read = await readCapped(response, maxBytes);
+      const read = await readCapped(response, isAtsJobsUrl(current) ? atsMax : maxBytes);
       const type = response.headers.get("content-type") ?? "";
       const presented = presentBody(new TextDecoder().decode(read.bytes), type, read.truncated);
       if (!presented.text) return { error: "The page had no readable text." };
@@ -109,9 +129,17 @@ export function presentBody(raw: string, contentType: string, truncated: boolean
   const looksJson = /json/i.test(contentType) || /^\s*[[{]/.test(raw);
   if (looksJson) {
     const parsed = salvageJson(raw);
-    const jobs = parsed === null ? null : compactJobList(parsed);
+    let jobs = parsed === null ? null : compactJobList(parsed);
+    let cut = truncated;
+    if (!jobs || jobs.length === 0) {
+      const extracted = extractCompleteJobs(raw);
+      if (extracted.length > 0) {
+        jobs = extracted;
+        cut = true;
+      }
+    }
     if (jobs && jobs.length > 0) {
-      return { text: JSON.stringify({ jobs, truncated }), truncated };
+      return { text: JSON.stringify({ jobs, truncated: cut }), truncated: cut };
     }
   }
   const html = /html/i.test(contentType) || /<\s*html[\s>]/i.test(raw.slice(0, 200));

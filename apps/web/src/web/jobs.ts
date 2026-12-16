@@ -12,6 +12,54 @@ export function compactJobList(value: unknown): CompactJob[] | null {
   return rows.map(projectJob).filter((job) => job.title || job.url);
 }
 
+/**
+ * Complete job objects from a body that may be cut mid-array.
+ * A job that was sliced through its description is skipped. Earlier jobs remain.
+ */
+export function extractCompleteJobs(text: string): CompactJob[] {
+  const jobs: CompactJob[] = [];
+  const starts: number[] = [];
+  let inString = false;
+  let escape = false;
+  for (let i = 0; i < text.length; i += 1) {
+    const char = text[i];
+    if (inString) {
+      if (escape) {
+        escape = false;
+        continue;
+      }
+      if (char === "\\") {
+        escape = true;
+        continue;
+      }
+      if (char === '"') inString = false;
+      continue;
+    }
+    if (char === '"') {
+      inString = true;
+      continue;
+    }
+    if (char === "{") {
+      starts.push(i);
+      continue;
+    }
+    if (char !== "}" || starts.length === 0) continue;
+    const start = starts.pop();
+    if (start === undefined) continue;
+    const slice = text.slice(start, i + 1);
+    if (!slice.includes("absolute_url") && !slice.includes("hostedUrl") && !slice.includes("jobUrl")) continue;
+    try {
+      const value = JSON.parse(slice) as unknown;
+      if (!isRecord(value) || !isAtsJob(value)) continue;
+      const job = projectJob(value);
+      if (job.title || job.url) jobs.push(job);
+    } catch {
+      // A brace inside an unescaped string. The next complete object is still ahead.
+    }
+  }
+  return jobs;
+}
+
 export function salvageJson(text: string): unknown | null {
   try {
     return JSON.parse(text) as unknown;

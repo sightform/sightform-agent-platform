@@ -255,13 +255,50 @@ describe("job list fetch", () => {
     const cut = `{"jobs":[{"title":"First","absolute_url":"https://boards.greenhouse.io/acme/jobs/1","location":{"name":"Remote"},"updated_at":"2026-12-01"},{"title":"Second","absolute_url":"https://boards.greenhouse.io/acme/jobs/2","content":"${"y".repeat(80)}`;
     const partial = await fetchPublic("https://boards-api.greenhouse.io/v1/boards/acme/jobs", [], {
       lookup: publicLookup,
-      maxBytes: 180,
+      atsMaxBytes: 180,
       fetch: async () => new Response(cut, { headers: { "content-type": "application/json" } }),
     });
     expect(partial.result?.truncated).toBe(true);
     const jobs = JSON.parse(partial.result?.text ?? "").jobs as { title: string }[];
     expect(jobs.some((job) => job.title === "First")).toBe(true);
     expect(partial.result?.text.length).toBeLessThan(FETCH_MAX_BYTES);
+  });
+});
+
+describe("large ashby board", () => {
+  it("compacts a 2.7 MB board and salvages complete jobs from a cut body", async () => {
+    const description = "d".repeat(42_000);
+    const jobs = Array.from({ length: 63 }, (_, index) => ({
+      title: `Role ${index}`,
+      jobUrl: `https://jobs.ashbyhq.com/ashby/${index}`,
+      location: "Remote",
+      publishedDate: "2026-12-01",
+      descriptionHtml: description,
+    }));
+    const body = JSON.stringify({ jobs });
+    expect(body.length).toBeGreaterThan(2_600_000);
+    expect(body.length).toBeLessThan(8 * 1024 * 1024);
+    const fetched = await fetchPublic("https://api.ashbyhq.com/posting-api/job-board/ashby", [], {
+      lookup: publicLookup,
+      fetch: async () => new Response(body, { headers: { "content-type": "application/json" } }),
+    });
+    const parsed = JSON.parse(fetched.result?.text ?? "") as { jobs: { title: string; url: string }[]; truncated: boolean };
+    expect(parsed.jobs).toHaveLength(63);
+    expect(parsed.jobs[0]).toMatchObject({ title: "Role 0", url: "https://jobs.ashbyhq.com/ashby/0", location: "Remote", date: "2026-12-01" });
+    expect(parsed.truncated).toBe(false);
+    expect(fetched.result?.text.includes(description.slice(0, 80))).toBe(false);
+    expect((fetched.result?.text.length ?? 0) < 20_000).toBe(true);
+    const cut = await fetchPublic("https://api.ashbyhq.com/posting-api/job-board/ashby", [], {
+      lookup: publicLookup,
+      atsMaxBytes: 1_000_000,
+      fetch: async () => new Response(body, { headers: { "content-type": "application/json" } }),
+    });
+    const partial = JSON.parse(cut.result?.text ?? "") as { jobs: { title: string; url: string }[]; truncated: boolean };
+    expect(partial.truncated).toBe(true);
+    expect(partial.jobs.length).toBeGreaterThan(0);
+    expect(partial.jobs.length).toBeLessThan(63);
+    expect(partial.jobs[0]?.url).toMatch(/^https:\/\/jobs.ashbyhq.com\/ashby\//);
+    expect(cut.result?.text.includes(description.slice(0, 80))).toBe(false);
   });
 });
 

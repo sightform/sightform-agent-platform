@@ -8,7 +8,8 @@ import { costUsd, sumStepCosts } from "@/domain/cost";
 import { APPROVAL_TIMEOUT_MESSAGE, DEFAULT_MAX_STEPS, PAUSE_ALL_MESSAGE } from "@/domain/types";
 import { createMemoryStore } from "@/db/memory-store";
 import { mockTurn, type ModelProvider } from "@/seams/model";
-import { executeAgentRun, PARTIAL_RESULTS_NOTE } from "./execute";
+import { executeAgentRun, OUTPUT_LIMIT_NUDGE, PARTIAL_RESULTS_NOTE } from "./execute";
+import { capToolResult } from "./tool-result";
 import { outputLimitMessage } from "./output-tokens";
 
 const exporter = new InMemorySpanExporter();
@@ -621,6 +622,127 @@ describe("agent run", () => {
       if (previous === undefined) delete process.env.MODEL_MAX_OUTPUT_TOKENS;
       else process.env.MODEL_MAX_OUTPUT_TOKENS = previous;
     }
+  });
+
+  it("caps the tool result the model sees and keeps the stored result", async () => {
+    const previous = process.env.TOOL_RESULT_MAX_CHARS;
+    process.env.TOOL_RESULT_MAX_CHARS = "80";
+    try {
+      const store = createMemoryStore();
+      await store.org.save({ name: "Sightform", dailyCapUsd: 25, defaultRunCapUsd: 1, traceRetentionDays: 14, paused: false });
+      const agent = await store.agents.create({
+        name: "Wide",
+        instructions: "Summarize.",
+        model: { provider: "fake", model: "fake-1" },
+        limits: { maxSteps: 2, maxUsdPerRun: 10, maxUsdPerDay: 25 },
+        status: "active",
+      });
+      const full = "x".repeat(500);
+      const run = await store.runs.create({ agentId: agent.id, agentVersion: agent.version, trigger: "manual", input: "Go" });
+      const now = new Date();
+      await store.runs.appendStep(run.id, {
+        kind: "tool",
+        call: { connectorId: "mock", tool: "lookup_note", args: {}, result: full, ms: 1, idempotencyKey: "k", status: "succeeded" },
+        startedAt: now,
+        endedAt: now,
+      });
+      let seen = "";
+      const model = new MockLanguageModelV3({
+        provider: "fake",
+        modelId: "fake-1",
+        doGenerate: async (options) => {
+          seen = JSON.stringify(options);
+          return {
+            content: [{ type: "text" as const, text: "Short." }],
+            finishReason: { unified: "stop" as const, raw: undefined },
+            usage: { inputTokens: { total: 1, noCache: 1, cacheRead: 0, cacheWrite: 0 }, outputTokens: { total: 1, text: 1, reasoning: 0 } },
+            warnings: [],
+          };
+        },
+      });
+      const models: ModelProvider = {
+        id: "mock",
+        async getModel() {
+          return model as unknown as LanguageModel;
+        },
+        async listModels() {
+          return [];
+        },
+        price() {
+          return { inUsdPer1M: 0, outUsdPer1M: 0 };
+        },
+      };
+      expect(capToolResult(full, 80)).toMatch(/truncated, \d+ of 500 chars/);
+      expect(capToolResult(full, 80).length).toBeLessThanOrEqual(80);
+      const finished = await executeAgentRun(run.id, { store, models });
+      expect(finished?.status).toBe("succeeded");
+      expect(seen).toContain("truncated,");
+      expect(seen).toContain("of 500 chars");
+      expect(seen).not.toContain("x".repeat(200));
+      const stored = (await store.runs.steps(run.id)).find((step) => step.kind === "tool");
+      expect(stored?.kind === "tool" && stored.call.result).toBe(full);
+    } finally {
+      if (previous === undefined) delete process.env.TOOL_RESULT_MAX_CHARS;
+      else process.env.TOOL_RESULT_MAX_CHARS = previous;
+    }
+  });
+
+  it("recovers from an output limit when tool results are already stored", async () => {
+    const store = createMemoryStore();
+    await store.org.save({ name: "Sightform", dailyCapUsd: 25, defaultRunCapUsd: 1, traceRetentionDays: 14, paused: false });
+    const agent = await store.agents.create({
+      name: "Brief",
+      instructions: "Summarize.",
+      model: { provider: "llamacpp", model: "local" },
+      limits: { maxSteps: 4, maxUsdPerRun: 10, maxUsdPerDay: 25, maxOutputTokens: 256 },
+      status: "active",
+    });
+    const run = await store.runs.create({ agentId: agent.id, agentVersion: agent.version, trigger: "manual", input: "Go" });
+    const now = new Date();
+    await store.runs.appendStep(run.id, {
+      kind: "tool",
+      call: { connectorId: "mock", tool: "lookup_note", args: {}, result: "One role.", ms: 1, idempotencyKey: "k", status: "succeeded" },
+      startedAt: now,
+      endedAt: now,
+    });
+    let calls = 0;
+    let secondHadTools = true;
+    const model = new MockLanguageModelV3({
+      provider: "fake",
+      modelId: "fake-1",
+      doGenerate: async (options) => {
+        calls += 1;
+        if (calls === 2) {
+          secondHadTools = toolCount(options) > 0;
+          const blob = JSON.stringify(options);
+          if (!blob.includes(OUTPUT_LIMIT_NUDGE)) throw new Error("missing nudge");
+        }
+        return {
+          content: [{ type: "text" as const, text: "" }],
+          finishReason: { unified: "length" as const, raw: undefined },
+          usage: { inputTokens: { total: 1, noCache: 1, cacheRead: 0, cacheWrite: 0 }, outputTokens: { total: 256, text: 0, reasoning: 256 } },
+          warnings: [],
+        };
+      },
+    });
+    const models: ModelProvider = {
+      id: "llamacpp",
+      async getModel() {
+        return model as unknown as LanguageModel;
+      },
+      async listModels() {
+        return [];
+      },
+      price() {
+        return { inUsdPer1M: 0, outUsdPer1M: 0 };
+      },
+    };
+    const finished = await executeAgentRun(run.id, { store, models });
+    expect(calls).toBe(2);
+    expect(secondHadTools).toBe(false);
+    expect(finished?.status).toBe("succeeded");
+    expect(finished?.output).toBe(PARTIAL_RESULTS_NOTE);
+    expect(finished?.error).toBeFalsy();
   });
 
   it("fails when the model returns empty text because it hit the output limit", async () => {
