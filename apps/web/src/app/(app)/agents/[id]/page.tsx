@@ -5,6 +5,7 @@ import { formatUsd, formatWhen } from "@/domain/cost";
 import { canWrite, type Trigger } from "@/domain/types";
 import { allows } from "@/server/access";
 import { blastRadiusWarning } from "@/gateway/policy";
+import { openFetchWarning } from "@/web/guard";
 import { createEnvSecretStore } from "@/seams/secrets";
 import { WEBHOOK_SECRET_REF } from "@/triggers/webhook";
 import { GrantModeFields } from "@/components/grant-modes";
@@ -60,7 +61,7 @@ export default async function AgentPage({
   const triggerLabel = schedule ? `schedule ${schedule.cron}` : webhook ? "webhook" : "manual";
   const modelValue = `${agent.model.provider}/${agent.model.model}`;
   const options = models;
-  const warning = blastRadiusWarning(agent.tools, connectors);
+  const warning = openFetchWarning(agent.tools, connectors) ?? blastRadiusWarning(agent.tools, connectors);
 
   return (
     <div>

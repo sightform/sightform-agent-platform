@@ -39,7 +39,13 @@ export type SecretRef = { key: string };
 
 export type GrantMode = "auto" | "approve" | "deny";
 
-export type ToolGrant = { connectorId: ID; tool: string; mode?: GrantMode };
+export type ToolGrant = {
+  connectorId: ID;
+  tool: string;
+  mode?: GrantMode;
+  /** Hosts web_fetch may call. Empty or omitted means any public site. */
+  allowlist?: string[];
+};
 
 export interface ConnectorTool {
   name: string;
@@ -73,7 +79,7 @@ export interface Connector {
   name: string;
   url: string;
   /** Native Gmail saves drafts. Everything else is an MCP server. */
-  kind?: "mcp" | "gmail";
+  kind?: "mcp" | "gmail" | "web";
   authType?: "none" | "bearer" | "oauth";
   /** Env var name, or a known secret ref such as connector/mock. Never a value. */
   authSecret?: SecretRef;

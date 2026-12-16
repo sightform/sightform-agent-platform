@@ -2,6 +2,7 @@ import { createHmac } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { expect, type Page, test } from "@playwright/test";
 import { startGmailFixture } from "../src/gmail/fixture";
+import { startWebFixture } from "../src/web/fixture";
 import { startOAuthFixture } from "../src/mcp/oauth-fixture";
 import { startMcpFixture } from "../src/mcp/test-server";
 
@@ -614,6 +615,62 @@ test("an owner invites an approver who approves a tainted Gmail draft", async ({
     await expect(page.getByRole("link", { name: "Ops", exact: true })).toHaveCount(0);
   } finally {
     await fixture.close();
+  }
+});
+
+test("job scout searches and fetches, and an open fetch after Gmail waits", async ({ page, browserName }) => {
+  test.setTimeout(90_000);
+  const web = await startWebFixture(8877);
+  const gmail = await startGmailFixture(8876);
+  try {
+    await signIn(page);
+    await page.getByRole("link", { name: "Job scout" }).first().click();
+    await expect(page.getByLabel("Fetch domain allowlist")).toHaveValue("");
+    if (browserName === "chromium") {
+      await page.setViewportSize({ width: 1280, height: 900 });
+      await page.screenshot({ path: `${artifactsDir}/job-scout-allowlist-1280.png`, fullPage: true });
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.screenshot({ path: `${artifactsDir}/job-scout-allowlist-390.png`, fullPage: true });
+      await page.setViewportSize({ width: 1280, height: 900 });
+    }
+    await page.locator("form").filter({ has: page.getByRole("button", { name: "Test draft" }) }).getByLabel("Input").fill("Staff engineer, TypeScript");
+    await page.getByRole("button", { name: "Test draft" }).click();
+    await expect(page.getByRole("button", { name: /web_search/ })).toBeVisible({ timeout: 20_000 });
+    await expect(page.getByRole("button", { name: /web_fetch/ })).toBeVisible({ timeout: 20_000 });
+    await page.getByRole("button", { name: /web_search/ }).click();
+    await expect(page.getByRole("complementary", { name: "Step inspector" })).toContainText("Acme Staff Engineer");
+    await page.getByRole("button", { name: /web_fetch/ }).click();
+    await expect(page.getByRole("complementary", { name: "Step inspector" })).toContainText("Greenhouse board");
+    if (browserName === "chromium") {
+      await page.screenshot({ path: `${artifactsDir}/job-scout-steps-1280.png`, fullPage: true });
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.screenshot({ path: `${artifactsDir}/job-scout-steps-390.png`, fullPage: true });
+      await page.setViewportSize({ width: 1280, height: 900 });
+    }
+
+    await page.goto("/connectors");
+    await page.getByLabel("Name").fill("Open fetch mail");
+    await page.getByLabel("Auth", { exact: true }).selectOption("gmail");
+    await page.getByRole("button", { name: "Add connector" }).click();
+    const card = page.locator("li").filter({ hasText: "Open fetch mail" });
+    await card.getByRole("link", { name: "Sign in" }).click();
+    await expect(card.getByText("Connected", { exact: true })).toBeVisible({ timeout: 20_000 });
+    await page.goto("/agents");
+    await page.getByRole("link", { name: "New agent" }).first().click();
+    await page.getByLabel("Name").fill("Open fetch");
+    await page.getByLabel("Instructions").fill("Read drafts, then fetch a page.");
+    const draftLists = page.getByLabel("list_drafts mode");
+    for (let index = 0; index < (await draftLists.count()); index += 1) {
+      await draftLists.nth(index).selectOption({ label: "Auto" });
+    }
+    await page.getByLabel("web_fetch mode").selectOption({ label: "Auto" });
+    await page.getByRole("button", { name: "Activate" }).click();
+    await expect(page.getByText(/open web fetch/)).toBeVisible();
+    await page.getByRole("button", { name: "Test draft" }).click();
+    await expect(page.getByText(/Exfiltration: an open web_fetch after .*list_drafts/)).toBeVisible({ timeout: 20_000 });
+  } finally {
+    await web.close();
+    await gmail.close();
   }
 });
 

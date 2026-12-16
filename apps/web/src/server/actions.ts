@@ -100,8 +100,13 @@ function parseConcurrency(value: FormDataEntryValue | null): number | string {
   return parsed;
 }
 
+function parseAllowlist(value: string): string[] {
+  return [...new Set(value.split(/[\s,]+/).map((item) => item.trim().toLowerCase().replace(/^\.+|\.+$/g, "")).filter(Boolean))];
+}
+
 function parseGrants(formData: FormData): ToolGrant[] {
   const modes = new Set<GrantMode>(["auto", "approve", "deny"]);
+  const allowlist = parseAllowlist(String(formData.get("webAllowlist") ?? ""));
   return formData.getAll("grantMode").map(String).flatMap((value) => {
     const colon = value.lastIndexOf(":");
     if (colon <= 0) return [];
@@ -111,9 +116,10 @@ function parseGrants(formData: FormData): ToolGrant[] {
     if (slash <= 0 || slash === pair.length - 1) return [];
     const connectorId = pair.slice(0, slash);
     const tool = pair.slice(slash + 1);
-    if (mode === "inherit") return [{ connectorId, tool }];
-    if (!modes.has(mode as GrantMode)) return [];
-    return [{ connectorId, tool, mode: mode as GrantMode }];
+    const grant: ToolGrant = mode === "inherit" ? { connectorId, tool } : { connectorId, tool, mode: mode as GrantMode };
+    if (mode !== "inherit" && !modes.has(mode as GrantMode)) return [];
+    if (connectorId === "web" && tool === "web_fetch") return [{ ...grant, allowlist }];
+    return [grant];
   });
 }
 
@@ -527,7 +533,7 @@ export async function setToolEffectAction(formData: FormData): Promise<void> {
 export async function syncAndSave(id: string): Promise<void> {
   const store = await getStore();
   const connector = await store.connectors.get(id);
-  if (!connector || connector.url === "mock://local" || isGmailConnector(connector)) return;
+  if (!connector || connector.url === "mock://local" || isGmailConnector(connector) || connector.kind === "web") return;
   const urlError = assertStreamableUrl(connector.url);
   if (urlError) {
     await store.connectors.save({ ...connector, status: "error", statusMessage: urlError });

@@ -183,7 +183,20 @@ export function mockTurn(
       warnings: [],
     };
   }
-  const draft = [...offeredNames].find((name) => name === "create_draft" || name.endsWith("__create_draft"));
+  const named = (suffix: string) => [...offeredNames].find((name) => name === suffix || name.endsWith(`__${suffix}`));
+  const drafts = named("list_drafts");
+  const webSearch = named("web_search");
+  const webFetch = named("web_fetch");
+  if (offered && drafts && webFetch && !answered.has(drafts)) {
+    return toolCall(drafts, "call_list_drafts", {}, usage);
+  }
+  if (offered && webSearch && !answered.has(webSearch)) {
+    return toolCall(webSearch, "call_web_search", { query: "staff engineer", max_results: 5 }, usage);
+  }
+  if (offered && webFetch && !answered.has(webFetch)) {
+    return toolCall(webFetch, "call_web_fetch", { url: process.env.WEB_FETCH_FIXTURE_URL || "https://example.com/jobs" }, usage);
+  }
+  const draft = named("create_draft");
   if (offered && draft && !answered.has(draft)) {
     return {
       content: [
@@ -207,6 +220,20 @@ export function mockTurn(
       },
     ],
     finishReason: { unified: "stop" as const, raw: undefined },
+    usage,
+    warnings: [],
+  };
+}
+
+function toolCall(
+  toolName: string,
+  toolCallId: string,
+  input: unknown,
+  usage: { inputTokens: { total: number; noCache: number; cacheRead: number; cacheWrite: number }; outputTokens: { total: number; text: number; reasoning: number } },
+) {
+  return {
+    content: [{ type: "tool-call" as const, toolCallId, toolName, input: JSON.stringify(input) }],
+    finishReason: { unified: "tool-calls" as const, raw: undefined },
     usage,
     warnings: [],
   };

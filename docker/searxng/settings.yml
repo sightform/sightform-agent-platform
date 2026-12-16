@@ -1,0 +1,45 @@
+# Internal SearXNG. SEARXNG_SECRET overwrites secret_key at process start.
+# The value below is the upstream placeholder, not a deployed secret.
+use_default_settings:
+  engines:
+    keep_only:
+      - google
+      - bing
+      - duckduckgo
+      - brave
+      - startpage
+      - mojeek
+      - wikipedia
+
+general:
+  instance_name: "Sightform"
+  debug: false
+
+search:
+  safe_search: 0
+  autocomplete: ""
+  formats:
+    - html
+    - json
+
+server:
+  secret_key: "ultrasecretkey"
+  limiter: false
+  image_proxy: false
+  public_instance: false
+
+engines:
+  - name: google
+    timeout: 3.0
+  - name: bing
+    timeout: 3.0
+  - name: duckduckgo
+    timeout: 3.0
+  - name: brave
+    timeout: 3.0
+  - name: startpage
+    timeout: 3.0
+  - name: mojeek
+    timeout: 3.0
+  - name: wikipedia
+    timeout: 4.0

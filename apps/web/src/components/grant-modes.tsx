@@ -26,6 +26,16 @@ export function GrantModeFields({
                 <option value={`${connector.id}/${tool.name}:approve`}>Approve</option>
                 <option value={`${connector.id}/${tool.name}:deny`}>Deny</option>
               </select>
+              {connector.id === "web" && tool.name === "web_fetch" ? (
+                <input
+                  name="webAllowlist"
+                  aria-label="Fetch domain allowlist"
+                  defaultValue={(grant?.allowlist ?? []).join(", ")}
+                  placeholder="Any public site"
+                  className="sf-field"
+                  disabled={disabled}
+                />
+              ) : null}
             </label>
           );
         }),

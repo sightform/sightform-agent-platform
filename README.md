@@ -8,7 +8,7 @@ A single-tenant base a client runs inside their own stack. People create agents,
 
 Roles live in this install's store. An owner invites a member by email and is shown a one-time password once; nothing is emailed. A builder creates, edits, tests, and activates agents. An approver sees runs and decides approvals. A viewer can read agents and runs. The owner keeps members, settings, connectors, Ops, and pause-all. The last owner cannot be removed or demoted. A later OIDC adapter only has to prove the email; the role stays here. Each approval records the user who decided it.
 
-This repository is M0 through M5: the shell, local login, traces, runs, an MCP gateway, approvals, a Gmail draft connector, members, and an owner Ops page. M6, the Platform Guide, is not in this tree. Each agent has a tool allowlist. A tool that sends, spends, or deletes waits for a person. Connectors are streamable HTTP MCP servers, plus a native Gmail connector that saves drafts and does not send. The in-process mock (`mock://local`) remains for tests and the job-hunt seed.
+This repository is M0 through M5: the shell, local login, traces, runs, an MCP gateway, approvals, a Gmail draft connector, a built-in web search connector, members, and an owner Ops page. M6, the Platform Guide, is not in this tree. Each agent has a tool allowlist. A tool that sends, spends, or deletes waits for a person. Connectors are streamable HTTP MCP servers, plus a native Gmail connector that saves drafts and does not send, plus the built-in Web connector. The in-process mock (`mock://local`) remains for tests.
 
 ## Run it locally
 
@@ -22,7 +22,7 @@ pnpm dev
 
 Open http://localhost:3000 and sign in as `owner@sightform.local` / `owner-dev-password`. The default model is a local llama.cpp server (`LLAMACPP_BASE_URL`). No API key. For `pnpm dev` on the host, set that URL to `http://127.0.0.1:8090/v1`. Tests set `MODEL_PROVIDER=mock`. Data is stored in `apps/web/.data/sightform` (PGlite, Postgres-compatible) until you point `DATABASE_URL` at Postgres.
 
-With Docker (Postgres, Redis, Inngest, and the web app):
+With Docker (Postgres, Redis, Inngest, SearXNG, and the web app):
 
 ```bash
 docker compose up --build
@@ -178,6 +178,20 @@ Bearer stores only the env var name. OAuth follows the MCP authorization spec:
 
 A public server you can try without an account is `https://www.anahana.com/mcp`. It registers clients dynamically and approves the browser redirect with no login. Add it as OAuth, leave the client id empty, and choose Sign in.
 
+## Web search
+
+SearXNG runs as `searxng` on the Compose network only. The image is `searxng/searxng:2026.9.29-4e2c1ea7f`. No host port is published. The container is limited to 256 MB. `docker/searxng/settings.yml` turns JSON on, turns the limiter off, and keeps google, bing, duckduckgo, brave, startpage, mojeek, and wikipedia, each with a timeout of about 3 to 4 seconds. `SEARXNG_SECRET` overwrites `server.secret_key` when the process starts. Compose defaults it to a local placeholder. Replace it before a real deploy. The file in git keeps the upstream placeholder, not that value.
+
+The web app calls it at `SEARXNG_URL` (`http://searxng:8080` in Compose). `SEARCH_PROVIDER=searxng` is the only search implementation. The `SearchProvider` interface is the place a paid API, such as Brave Search, would plug in later. Agents keep calling `web_search` and `web_fetch` either way.
+
+`web_search` returns title, url, snippet, and engine, plus which engines answered and which failed. `web_fetch` is GET, http and https only. It blocks private, loopback, and link-local addresses and the Compose service names, including after a redirect. It follows at most 3 redirects, reads at most 1 MB, and waits at most 10 seconds. HTML comes back as text. Both results are untrusted, so the usual fencing and tainted-write approval still apply.
+
+`web_fetch` can carry a domain allowlist on that agent's grant. An empty list means any public site. A host outside the list is refused. The field is on the agent form and is stored with the agent version.
+
+An empty allowlist is an outbound action. If the agent also has a tool that reads private data (anything that is not the Web connector), the builder warns, and a fetch that runs after that private or tainted context waits for approval. The card names the sources. An agent with only web tools, or with a non-empty allowlist, fetches without that approval.
+
+Job scout uses `web_search` and `web_fetch` with an empty allowlist. Its schedule is `0 7 * * *` in `America/Chicago`. The seed rewrites it only while the grant is still the original mock `lookup_note`. An owner-changed grant is left alone, including its schedule.
+
 ## Gmail drafts
 
 Outreach drafter can save drafts in a mailbox the owner connects. The connector does not send mail. It never calls `users.drafts.send` or `users.messages.send`. `create_draft` is a write, so the grant defaults to Approve and a tainted run still waits. `list_drafts` is read-only.
@@ -217,7 +231,7 @@ VAULT_TOKEN=replace-me
 
 `AUTH_PROVIDER` is `local` or `oidc`. `MODEL_PROVIDER` is `llamacpp`, `mock`, `openai-compat`, `azure`, or `gemini`. `SECRET_STORE` is `env` or `vault`. OIDC matches the email to a user already in the Store and keeps that role. A new email is stored as viewer.
 
-`SEED_JOB_HUNT=1` adds three agents on boot if they are missing: Job scout (daily 07:00 UTC), Resume tailor, and Outreach drafter. They use the mock connector until a Gmail connector is connected, which rebinds Outreach drafter onto `create_draft` when its grant is still the original mock send. Compose sets this. Set it to anything else to skip them.
+`SEED_JOB_HUNT=1` adds three agents on boot if they are missing: Job scout (daily 07:00 America/Chicago, on the Web connector), Resume tailor, and Outreach drafter. Resume tailor and Outreach drafter use the mock connector until a Gmail connector is connected, which rebinds Outreach drafter onto `create_draft` when its grant is still the original mock send. Job scout moves from the mock `lookup_note` grant onto `web_search` and `web_fetch` the same way. Compose sets this. Set it to anything else to skip them.
 
 Runs go through **RunEngine** (`engine.ts`). `inngest` sends `agent/run.requested`. The function is served at `/api/inngest`. When a tool needs approval, that function calls `step.waitForEvent` on `approval/decided`. A timeout or a rejection denies the run. Approving sends the event and the same function resumes. It does not enqueue a second run. `inline` (tests, and Playwright unless you point it at Compose) waits on the approval row in-process for the same timeout, then continues or denies. `APPROVAL_TIMEOUT_MS` overrides the 24-hour policy. Compose leaves it unset, so a real stack waits 24 hours. The Playwright server sets `20000` so the timeout spec can finish. Set that same value on the Compose web service only when you point `E2E_BASE_URL` at it and want the timeout spec to complete.
 

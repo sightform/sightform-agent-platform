@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Mail, Plug, StickyNote } from "lucide-react";
+import { Globe, Mail, Plug, StickyNote } from "lucide-react";
 import { Button } from "@sightform/ui";
 import { formatWhen } from "@/domain/cost";
 import type { ConnectorTool } from "@/domain/types";
@@ -12,7 +12,7 @@ export interface ConnectorRow {
   id: string;
   name: string;
   url: string;
-  kind?: "mcp" | "gmail";
+  kind?: "mcp" | "gmail" | "web";
   authType?: "none" | "bearer" | "oauth";
   authSecretKey?: string;
   secretSet: boolean;
@@ -75,7 +75,7 @@ export function ConnectorList({ rows, writable, owner, addedId }: { rows: Connec
             </div>
             {open ? (
               <div id={panelId} className="grid gap-3 border-t border-lg-hairline px-5 py-4">
-                <p className="break-all text-[13px] text-lg-body">{row.kind === "gmail" ? "Gmail drafts" : row.url}</p>
+                <p className="break-all text-[13px] text-lg-body">{row.kind === "gmail" ? "Gmail drafts" : row.kind === "web" ? "Public web search and fetch" : row.url}</p>
                 {row.kind === "gmail" && row.accountEmail ? <p className="text-[13px] text-lg-ink">Account {row.accountEmail}</p> : null}
                 <p className="text-[12px] text-lg-muted">
                   {authLine(row)} · last sync {row.lastSyncAt ? formatWhen(row.lastSyncAt) : "never"}
@@ -99,7 +99,7 @@ export function ConnectorList({ rows, writable, owner, addedId }: { rows: Connec
 }
 
 function Primary({ row, writable }: { row: ConnectorRow; writable: boolean }) {
-  if (!writable || row.url === "mock://local") return null;
+  if (!writable || row.url === "mock://local" || row.kind === "web") return null;
   if (row.authType === "oauth" && row.status !== "ok") {
     return (
       <Button asChild variant="black" size="sm">
@@ -229,8 +229,8 @@ function ToolsTable({
 }
 
 function KindIcon({ row }: { row: ConnectorRow }) {
-  const Icon = row.kind === "gmail" ? Mail : row.url === "mock://local" ? StickyNote : Plug;
-  const label = row.kind === "gmail" ? "Gmail" : row.url === "mock://local" ? "Mock" : "MCP";
+  const Icon = row.kind === "gmail" ? Mail : row.kind === "web" ? Globe : row.url === "mock://local" ? StickyNote : Plug;
+  const label = row.kind === "gmail" ? "Gmail" : row.kind === "web" ? "Web" : row.url === "mock://local" ? "Mock" : "MCP";
   return (
     <span className="grid size-8 shrink-0 place-items-center rounded-[var(--lg-radius-row)] border border-lg-hairline bg-white text-lg-ink" title={label}>
       <Icon aria-hidden="true" className="size-4" />
@@ -261,6 +261,7 @@ function signInHref(row: ConnectorRow): string {
 
 function authLine(row: ConnectorRow): string {
   if (row.kind === "gmail") return `Gmail · ${statusLabel(row.status)}`;
+  if (row.kind === "web") return `Web · ${statusLabel(row.status)}`;
   if (row.authType === "oauth") return `OAuth · ${statusLabel(row.status)}`;
   if (row.authType === "bearer" || row.authSecretKey) return `${row.authSecretKey ?? "Bearer"}: ${row.secretSet ? "set" : "not set"}`;
   return "No auth";

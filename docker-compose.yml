@@ -43,6 +43,24 @@ services:
       redis:
         condition: service_healthy
 
+  searxng:
+    image: searxng/searxng:2026.9.29-4e2c1ea7f
+    mem_limit: 256m
+    environment:
+      SEARXNG_SECRET: ${SEARXNG_SECRET:-dev-searxng-secret-not-real}
+      SEARXNG_BASE_URL: http://searxng:8080/
+      SEARXNG_LIMITER: "false"
+      FORCE_OWNERSHIP: "false"
+    volumes:
+      - ./docker/searxng/settings.yml:/etc/searxng/settings.yml:ro
+      - searxng_data:/var/cache/searxng
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:8080/healthz"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
   web:
     build: .
     ports:
@@ -81,10 +99,14 @@ services:
       OTEL_SERVICE_NAME: sightform-web
       OTEL_LOG_SPANS: ${OTEL_LOG_SPANS:-0}
       LOG_FORMAT: ${LOG_FORMAT:-json}
+      SEARCH_PROVIDER: searxng
+      SEARXNG_URL: http://searxng:8080
     depends_on:
       postgres:
         condition: service_healthy
       inngest:
+        condition: service_started
+      searxng:
         condition: service_started
 
   # Optional dev server. Host ports stay off 8288/8289 so it can run beside production Inngest.
@@ -107,3 +129,4 @@ services:
 
 volumes:
   postgres_data:
+  searxng_data:

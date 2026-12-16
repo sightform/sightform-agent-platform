@@ -47,6 +47,10 @@ export default defineConfig({
           GMAIL_TOKEN_URL: "http://127.0.0.1:8876/token",
           GMAIL_API_BASE: "http://127.0.0.1:8876",
           GMAIL_REVOKE_URL: "http://127.0.0.1:8876/revoke",
+          SEARCH_PROVIDER: "searxng",
+          SEARXNG_URL: "http://127.0.0.1:8877",
+          WEB_FETCH_FIXTURE_URL: "http://127.0.0.1:8877/jobs/acme",
+          WEB_FETCH_ALLOW_LOOPBACK: "1",
         },
       },
   projects: [

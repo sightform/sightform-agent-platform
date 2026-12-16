@@ -578,7 +578,7 @@ function toConnector(row: typeof connectorsTable.$inferSelect): Connector {
     id: row.id,
     name: row.name,
     url: row.url,
-    kind: row.kind === "gmail" ? "gmail" : "mcp",
+    kind: row.kind === "gmail" ? "gmail" : row.kind === "web" ? "web" : "mcp",
     authSecret: row.authSecretKey ? { key: row.authSecretKey } : undefined,
     authType: row.authType === "oauth" || row.authType === "bearer" || row.authType === "none" ? row.authType : "none",
     oauth: row.oauth ?? undefined,
