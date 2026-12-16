@@ -2,6 +2,8 @@
 
 Sightform Agent Platform — map one painful workflow and ship automations you own, in your stack.
 
+Licensed under the PolyForm Shield License 1.0.0, see LICENSE.
+
 A single-tenant base a client runs inside their own stack. People create agents, run them by hand, and read the step timeline and cost. The UI is the same on every install. Only four adapters change.
 
 This repository is M0 through M3: the shell, local login, one trace, a manual run, an MCP gateway, and approvals. Each agent has a tool allowlist. A tool that sends, spends, or deletes waits for a person. The connector in this version is an in-process mock (`mock://local`).

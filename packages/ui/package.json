@@ -2,7 +2,7 @@
   "name": "@sightform/ui",
   "version": "0.1.0",
   "private": true,
-  "license": "MIT",
+  "license": "PolyForm-Shield-1.0.0",
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
