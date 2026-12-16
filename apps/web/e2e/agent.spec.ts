@@ -461,15 +461,20 @@ test("connectors stay collapsed until opened and the effect select stays readabl
       const row = node.querySelector("tbody tr");
       const cells = row ? [...row.children] : [];
       const widths = cells.map((cell) => (cell as HTMLElement).getBoundingClientRect().width);
-      const selects = [...node.querySelectorAll("select")].map((element) => element.scrollWidth <= element.clientWidth);
+      const selects = [...node.querySelectorAll("select")].map((element) => ({
+        fits: element.scrollWidth <= element.clientWidth,
+        width: element.getBoundingClientRect().width,
+      }));
       const hints = [...node.querySelectorAll("td.sf-hints")].map((element) => element.scrollWidth <= element.clientWidth);
       return { widths, selects, hints };
     });
     expect(layout.selects.length).toBeGreaterThan(0);
     expect(layout.hints.length).toBeGreaterThan(0);
-    expect(layout.selects.every(Boolean)).toBe(true);
+    expect(layout.selects.every((item) => item.fits)).toBe(true);
+    expect(Math.max(...layout.selects.map((item) => item.width))).toBeLessThanOrEqual(150);
     expect(layout.hints.every(Boolean)).toBe(true);
     expect(layout.widths[0]).toBeGreaterThan(Math.max(...layout.widths.slice(1)));
+    await table.screenshot({ path: `${artifactsDir}/connectors-anahana-tools-1280.png` });
     await page.screenshot({ path: `${artifactsDir}/connectors-expanded-1280.png`, fullPage: true });
     await page.setViewportSize({ width: 900, height: 900 });
     await page.screenshot({ path: `${artifactsDir}/connectors-expanded-900.png`, fullPage: true });

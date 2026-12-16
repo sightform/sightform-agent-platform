@@ -60,10 +60,11 @@ select.sf-field {
 
 select.sf-field.sf-effect {
   width: auto;
-  min-width: 12rem;
+  field-sizing: content;
   max-width: none;
   height: 2rem;
-  padding-right: 1.75rem;
+  padding-left: 0.5rem;
+  padding-right: 1.5rem;
 }
 
 .sf-tools {
