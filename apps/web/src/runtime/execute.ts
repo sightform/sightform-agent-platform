@@ -24,6 +24,7 @@ import {
 } from "@/gateway/policy";
 import { fenceUntrusted, newUntrustedNonce, systemWithPreamble } from "@/gateway/untrusted";
 import { callStreamableTool, mcpCallTimeoutMs } from "@/mcp/http-client";
+import { callGmailTool, isGmailConnector } from "@/gmail/gmail";
 import { connectorAuthKind, connectorBearer, isNeedsSignIn, needsSignInMessage } from "@/mcp/oauth";
 import { callMockTool, MOCK_CONNECTOR_ID } from "@/mcp/mock-server";
 import { approvalTimeoutMs, outcomeFromWait, type WaitEvent } from "@/runtime/approval-wait";
@@ -451,8 +452,11 @@ async function executeGrantedTool(
   const connector = connectors.find((item) => item.id === resolved.connectorId) ?? (await store.connectors.get(resolved.connectorId));
   const started = Date.now();
   const external = connector ? isExternalConnector(connector) : false;
+  const gmail = connector ? isGmailConnector(connector) : false;
   const oauth = connector ? connectorAuthKind(connector) === "oauth" : false;
-  const raw = external && connector
+  const raw = gmail && connector
+    ? await callGmailTool({ connector, secrets, name: resolved.tool, args })
+    : external && connector
     ? await callStreamableTool({
         url: connector.url,
         secret: oauth ? await connectorBearer(connector, secrets) : await readSecret(secrets, connector),

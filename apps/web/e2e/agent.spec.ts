@@ -1,6 +1,7 @@
 import { createHmac } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { expect, type Page, test } from "@playwright/test";
+import { startGmailFixture } from "../src/gmail/fixture";
 import { startOAuthFixture } from "../src/mcp/oauth-fixture";
 import { startMcpFixture } from "../src/mcp/test-server";
 
@@ -395,6 +396,38 @@ test("an oauth connector signs in against a local authorization server", async (
     await expect(card.getByText("read_wiki_contents")).toBeVisible();
     await card.getByRole("button", { name: "Disconnect" }).click();
     await expect(card.getByText("Needs sign-in", { exact: true })).toBeVisible();
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("a Gmail connector saves an approved draft and does not send", async ({ page, browserName }) => {
+  const fixture = await startGmailFixture(8876);
+  try {
+    await signIn(page);
+    await page.getByRole("link", { name: "Connectors", exact: true }).click();
+    await page.getByLabel("Name").fill("Gmail");
+    await page.getByLabel("Auth", { exact: true }).selectOption("gmail");
+    await page.getByRole("button", { name: "Add connector" }).click();
+    const card = page.locator("li").filter({ hasText: "Gmail drafts" });
+    await expect(card.getByText("Needs sign-in", { exact: true })).toBeVisible();
+    await card.getByRole("link", { name: "Sign in" }).click();
+    await expect(card.getByText("Connected", { exact: true })).toBeVisible({ timeout: 20_000 });
+    await expect(card.getByText("ada@example.com")).toBeVisible();
+    await expect(card.getByText("create_draft")).toBeVisible();
+    await page.getByRole("link", { name: "Agents", exact: true }).click();
+    await page.getByRole("link", { name: "New agent" }).first().click();
+    const agentName = named("Gmail draft", browserName);
+    await page.getByLabel("Name").fill(agentName);
+    await page.getByLabel("Instructions").fill("Save one draft, then stop.");
+    await page.getByLabel("create_draft mode").selectOption({ label: "Approve" });
+    await page.getByRole("button", { name: "Activate" }).click();
+    await page.getByRole("button", { name: "Run" }).click();
+    await expect(page.getByText("To: ada@example.com")).toBeVisible({ timeout: 20_000 });
+    await expect(page.getByText("Subject: Intro")).toBeVisible();
+    await expect(page.getByText("Body: Hello from Sightform")).toBeVisible();
+    await page.getByRole("button", { name: "Approve" }).click();
+    await expect(page.getByText("draft-e2e-1")).toBeVisible({ timeout: 20_000 });
   } finally {
     await fixture.close();
   }

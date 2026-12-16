@@ -3,6 +3,7 @@ import { redirect } from "next/navigation";
 import { Button, PageHeader } from "@sightform/ui";
 import { formatWhen } from "@/domain/cost";
 import { canApprove } from "@/domain/types";
+import { draftApprovalPreview } from "@/gmail/preview";
 import { decideApprovalAction } from "@/server/actions";
 import { getStore } from "@/server/container";
 import { currentSession } from "@/server/session";
@@ -63,6 +64,7 @@ export default async function ApprovalsPage({ searchParams }: { searchParams: Pr
             <h3 className="min-w-0 break-words text-[16px] text-lg-ink">
               {agentName} wants to call {approval.tool}
             </h3>
+            <DraftFields tool={approval.tool} args={approval.args} />
             <p className="min-w-0 break-all font-num text-[13px] text-lg-body">{JSON.stringify(approval.args)}</p>
             <p className="text-[14px] text-lg-body">{approval.reason}</p>
             <p className="min-w-0 break-words text-[12px] text-lg-muted">
@@ -114,6 +116,19 @@ export default async function ApprovalsPage({ searchParams }: { searchParams: Pr
           </article>
         ))}
       </div>
+    </div>
+  );
+}
+
+function DraftFields({ tool, args }: { tool: string; args: unknown }) {
+  const preview = draftApprovalPreview(tool, args);
+  if (!preview) return null;
+  return (
+    <div className="grid gap-1 text-[14px] text-lg-body">
+      <p>To: {preview.to}</p>
+      {preview.cc ? <p>Cc: {preview.cc}</p> : null}
+      <p>Subject: {preview.subject}</p>
+      <p className="whitespace-pre-wrap">Body: {preview.body}</p>
     </div>
   );
 }

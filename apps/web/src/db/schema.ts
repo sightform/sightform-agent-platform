@@ -96,6 +96,7 @@ export const connectorsTable = pgTable("connectors", {
   id: text("id").primaryKey(),
   name: text("name").notNull(),
   url: text("url").notNull(),
+  kind: text("kind").notNull().default("mcp"),
   authSecretKey: text("auth_secret_key"),
   authType: text("auth_type").notNull().default("none"),
   oauth: jsonb("oauth").$type<ConnectorOAuth | null>(),
@@ -277,6 +278,7 @@ export const SCHEMA_SQL = [
     id text PRIMARY KEY,
     name text NOT NULL,
     url text NOT NULL,
+    kind text NOT NULL DEFAULT 'mcp',
     auth_secret_key text,
     auth_type text NOT NULL DEFAULT 'none',
     oauth jsonb,
@@ -288,6 +290,7 @@ export const SCHEMA_SQL = [
   `ALTER TABLE connectors ADD COLUMN IF NOT EXISTS status_message text`,
   `ALTER TABLE connectors ADD COLUMN IF NOT EXISTS auth_type text NOT NULL DEFAULT 'none'`,
   `ALTER TABLE connectors ADD COLUMN IF NOT EXISTS oauth jsonb`,
+  `ALTER TABLE connectors ADD COLUMN IF NOT EXISTS kind text NOT NULL DEFAULT 'mcp'`,
   `CREATE TABLE IF NOT EXISTS secret_blobs (
     key text PRIMARY KEY,
     ciphertext text NOT NULL,

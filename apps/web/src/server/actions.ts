@@ -5,6 +5,7 @@ import { redirect } from "next/navigation";
 import { agentDailyCapMessage, dailyCapMessage, dailyCapReached } from "@/domain/cost";
 import { canApprove, canWrite, DEFAULT_MAX_STEPS, PAUSE_ALL_MESSAGE, type GrantMode, type ModelRef, type ToolGrant, type Trigger } from "@/domain/types";
 import { assertStreamableUrl, mergeSyncedTools, syncStreamableHttp } from "@/mcp/http-client";
+import { disconnectGmail, GMAIL_TOOLS, isGmailConnector } from "@/gmail/gmail";
 import { clientSecretKey, connectorAuthKind, connectorBearer, disconnectOAuth, isNeedsSignIn, needsSignInMessage } from "@/mcp/oauth";
 import { isEnvVarName } from "@/seams/secrets";
 import { cronValid } from "@/triggers/schedule";
@@ -379,28 +380,30 @@ export async function addConnectorAction(formData: FormData): Promise<void> {
   const url = String(formData.get("url") ?? "").trim();
   const secretName = String(formData.get("secretName") ?? "").trim();
   const authRaw = String(formData.get("authType") ?? "bearer");
-  const authType = authRaw === "oauth" || authRaw === "none" ? authRaw : "bearer";
+  const authType = authRaw === "oauth" || authRaw === "none" || authRaw === "gmail" ? authRaw : "bearer";
   const clientId = String(formData.get("oauthClientId") ?? "").trim();
   const clientSecret = String(formData.get("oauthClientSecret") ?? "").trim();
-  const urlError = assertStreamableUrl(url);
+  const urlError = authType === "gmail" ? null : assertStreamableUrl(url);
   if (!name || name.length > 80) redirect("/connectors?error=Name%20is%20required");
   if (urlError) redirect(`/connectors?error=${encodeURIComponent(urlError)}`);
   if (authType === "bearer" && secretName && !isEnvVarName(secretName)) redirect("/connectors?error=Secret%20must%20be%20an%20env%20var%20name");
   const store = await getStore();
   const id = crypto.randomUUID();
   if (authType === "oauth" && clientSecret) await getSecrets().set({ key: clientSecretKey(id) }, clientSecret);
+  const gmail = authType === "gmail";
   const connector = await store.connectors.save({
     id,
     name,
-    url,
-    authType,
+    url: gmail ? "https://gmail.googleapis.com" : url,
+    kind: gmail ? "gmail" : "mcp",
+    authType: gmail ? "oauth" : authType,
     authSecret: authType === "bearer" && secretName ? { key: secretName } : undefined,
     oauth: authType === "oauth" && clientId ? { clientId } : undefined,
-    tools: [],
-    status: authType === "oauth" ? "needs_signin" : "error",
-    statusMessage: authType === "oauth" ? needsSignInMessage(name) : "Not synced yet",
+    tools: gmail ? GMAIL_TOOLS : [],
+    status: gmail || authType === "oauth" ? "needs_signin" : "error",
+    statusMessage: gmail || authType === "oauth" ? needsSignInMessage(name) : "Not synced yet",
   });
-  if (authType !== "oauth") await syncAndSave(connector.id);
+  if (!gmail && authType !== "oauth") await syncAndSave(connector.id);
   redirect("/connectors");
 }
 
@@ -412,8 +415,14 @@ export async function disconnectConnectorAction(formData: FormData): Promise<voi
   const store = await getStore();
   const connector = await store.connectors.get(id);
   if (!connector) redirect("/connectors");
-  await disconnectOAuth(connector, getSecrets());
-  await store.connectors.save({ ...connector, status: "needs_signin", statusMessage: needsSignInMessage(connector.name) });
+  if (isGmailConnector(connector)) await disconnectGmail(connector, getSecrets());
+  else await disconnectOAuth(connector, getSecrets());
+  await store.connectors.save({
+    ...connector,
+    oauth: connector.oauth ? { ...connector.oauth, accountEmail: undefined } : undefined,
+    status: "needs_signin",
+    statusMessage: needsSignInMessage(connector.name),
+  });
   redirect("/connectors");
 }
 
@@ -464,7 +473,7 @@ export async function setToolEffectAction(formData: FormData): Promise<void> {
 export async function syncAndSave(id: string): Promise<void> {
   const store = await getStore();
   const connector = await store.connectors.get(id);
-  if (!connector || connector.url === "mock://local") return;
+  if (!connector || connector.url === "mock://local" || isGmailConnector(connector)) return;
   const urlError = assertStreamableUrl(connector.url);
   if (urlError) {
     await store.connectors.save({ ...connector, status: "error", statusMessage: urlError });

@@ -64,12 +64,16 @@ export interface ConnectorOAuth {
   tokenEndpoint?: string;
   revocationEndpoint?: string;
   scopes?: string;
+  /** Connected mailbox. Not a secret. */
+  accountEmail?: string;
 }
 
 export interface Connector {
   id: ID;
   name: string;
   url: string;
+  /** Native Gmail saves drafts. Everything else is an MCP server. */
+  kind?: "mcp" | "gmail";
   authType?: "none" | "bearer" | "oauth";
   /** Env var name, or a known secret ref such as connector/mock. Never a value. */
   authSecret?: SecretRef;

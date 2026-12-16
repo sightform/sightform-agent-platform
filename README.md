@@ -173,6 +173,20 @@ Bearer stores only the env var name. OAuth follows the MCP authorization spec:
 
 A public server you can try without an account is `https://www.anahana.com/mcp`. It registers clients dynamically and approves the browser redirect with no login. Add it as OAuth, leave the client id empty, and choose Sign in.
 
+## Gmail drafts
+
+Outreach drafter can save drafts in a mailbox the owner connects. The connector does not send mail. It never calls `users.drafts.send` or `users.messages.send`. `create_draft` is a write, so the grant defaults to Approve and a tainted run still waits. `list_drafts` is read-only.
+
+In Google Cloud Console:
+
+1. Create an OAuth client of type Web application.
+2. Leave the consent screen in Testing and add the owner as a test user.
+3. Set the authorized redirect URI to exactly `${APP_ORIGIN}/api/connectors/gmail/callback`. With the local app that is `http://127.0.0.1:3000/api/connectors/gmail/callback` when `APP_ORIGIN` is `http://127.0.0.1:3000`.
+
+Set `GOOGLE_OAUTH_CLIENT_ID` and `GOOGLE_OAUTH_CLIENT_SECRET`. The scope requested is `https://www.googleapis.com/auth/gmail.compose` only. The refresh token is stored through the secret store. The card shows the connected mailbox and Disconnect.
+
+On Connectors, choose auth type Gmail. The URL is not used. Sign in, then restart with `SEED_JOB_HUNT=1`. Outreach drafter rebinds to `create_draft` (Approve) only while it still has the original mock `send_note` grant. An owner-changed grant is left alone.
+
 ## The four seams
 
 Code lives in `apps/web/src/seams`. The agent runtime (`src/runtime/execute.ts`) does not import a vendor SDK.
@@ -198,7 +212,7 @@ VAULT_TOKEN=replace-me
 
 `AUTH_PROVIDER` is `local` or `oidc`. `MODEL_PROVIDER` is `llamacpp`, `mock`, `openai-compat`, `azure`, or `gemini`. `SECRET_STORE` is `env` or `vault`. OIDC matches the email to a user already in the Store and keeps that role. A new email is stored as viewer.
 
-`SEED_JOB_HUNT=1` adds three agents on boot if they are missing: Job scout (daily 07:00 UTC), Resume tailor, and Outreach drafter. They use the mock connector. Compose sets this. Set it to anything else to skip them.
+`SEED_JOB_HUNT=1` adds three agents on boot if they are missing: Job scout (daily 07:00 UTC), Resume tailor, and Outreach drafter. They use the mock connector until a Gmail connector is connected, which rebinds Outreach drafter onto `create_draft` when its grant is still the original mock send. Compose sets this. Set it to anything else to skip them.
 
 Runs go through **RunEngine** (`engine.ts`). `inngest` sends `agent/run.requested`. The function is served at `/api/inngest`. When a tool needs approval, that function calls `step.waitForEvent` on `approval/decided`. A timeout or a rejection denies the run. Approving sends the event and the same function resumes. It does not enqueue a second run. `inline` (tests, and Playwright unless you point it at Compose) waits on the approval row in-process for the same timeout, then continues or denies. `APPROVAL_TIMEOUT_MS` overrides the 24-hour policy. Compose leaves it unset, so a real stack waits 24 hours. The Playwright server sets `20000` so the timeout spec can finish. Set that same value on the Compose web service only when you point `E2E_BASE_URL` at it and want the timeout spec to complete.
 

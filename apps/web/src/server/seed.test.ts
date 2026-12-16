@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createMemoryStore } from "@/db/memory-store";
+import { GMAIL_TOOLS } from "@/gmail/gmail";
 import { seedJobHunt, stillMockFallback } from "./seed";
 
 describe("job-hunt seed", () => {
@@ -74,4 +75,41 @@ describe("job-hunt seed", () => {
     await seedJobHunt(store);
     expect((await store.agents.get(tailor!.id))?.tools).toEqual([{ connectorId: "wiki", tool: "read_page", mode: "auto" }]);
   });
+
+  it("binds outreach to Gmail create_draft and leaves a custom grant alone", async () => {
+    const store = createMemoryStore();
+    await seedJobHunt(store);
+    const gmail = {
+      id: "gmail",
+      name: "Gmail",
+      url: "https://gmail.googleapis.com",
+      kind: "gmail" as const,
+      authType: "oauth" as const,
+      status: "ok" as const,
+      tools: GMAIL_TOOLS,
+    };
+    await store.connectors.save(gmail);
+    await seedJobHunt(store);
+    const outreach = (await store.agents.list()).find((agent) => agent.name === "Outreach drafter");
+    expect(outreach?.tools).toEqual([{ connectorId: "gmail", tool: "create_draft", mode: "approve" }]);
+    await store.agents.update(outreach!.id, { tools: [{ connectorId: "mock", tool: "send_note", mode: "deny" }] });
+    await seedJobHunt(store);
+    expect((await store.agents.get(outreach!.id))?.tools).toEqual([{ connectorId: "mock", tool: "send_note", mode: "deny" }]);
+    const fresh = createMemoryStore();
+    await fresh.connectors.save({
+      id: "gmail",
+      name: "Gmail",
+      url: "https://gmail.googleapis.com",
+      kind: "gmail",
+      authType: "oauth",
+      status: "ok",
+      tools: GMAIL_TOOLS,
+    });
+    await seedJobHunt(fresh);
+    expect(freshAgents(await fresh.agents.list(), "Outreach drafter")).toEqual([{ connectorId: "gmail", tool: "create_draft", mode: "approve" }]);
+  });
 });
+
+function freshAgents(agents: { name: string; tools: { connectorId: string; tool: string; mode?: string }[] }[], name: string) {
+  return agents.find((agent) => agent.name === name)?.tools;
+}

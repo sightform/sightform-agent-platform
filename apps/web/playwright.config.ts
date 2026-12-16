@@ -38,6 +38,12 @@ export default defineConfig({
           OTEL_LOG_SPANS: "0",
           OTEL_SDK_DISABLED: "0",
           APP_ORIGIN: `http://127.0.0.1:${port}`,
+          GOOGLE_OAUTH_CLIENT_ID: "e2e-google-client",
+          GOOGLE_OAUTH_CLIENT_SECRET: "e2e-google-secret-not-real",
+          GMAIL_AUTH_URL: "http://127.0.0.1:8876/authorize",
+          GMAIL_TOKEN_URL: "http://127.0.0.1:8876/token",
+          GMAIL_API_BASE: "http://127.0.0.1:8876",
+          GMAIL_REVOKE_URL: "http://127.0.0.1:8876/revoke",
         },
       },
   projects: [

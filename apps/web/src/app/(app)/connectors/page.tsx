@@ -41,7 +41,7 @@ export default async function ConnectorsPage({ searchParams }: { searchParams: P
           </div>
           <div className="grid gap-1.5">
             <Label htmlFor="url">URL</Label>
-            <Input id="url" name="url" type="url" required placeholder="https://mcp.example.com/mcp" />
+            <Input id="url" name="url" type="url" placeholder="https://mcp.example.com/mcp" />
           </div>
           <div className="grid gap-1.5">
             <Label htmlFor="authType">Auth</Label>
@@ -49,6 +49,7 @@ export default async function ConnectorsPage({ searchParams }: { searchParams: P
               <option value="none">None</option>
               <option value="bearer">Bearer from env var</option>
               <option value="oauth">OAuth</option>
+              <option value="gmail">Gmail</option>
             </select>
           </div>
           <div className="grid gap-1.5">
@@ -76,7 +77,10 @@ export default async function ConnectorsPage({ searchParams }: { searchParams: P
               <h2 className="text-[16px] text-lg-ink">{connector.name}</h2>
               <p className="text-[12px] text-lg-muted">{statusLabel(connector.status)}</p>
             </div>
-            <p className="break-all text-[13px] text-lg-body">{connector.url}</p>
+            <p className="break-all text-[13px] text-lg-body">{connector.kind === "gmail" ? "Gmail drafts" : connector.url}</p>
+            {connector.kind === "gmail" && connector.oauth?.accountEmail ? (
+              <p className="text-[13px] text-lg-ink">Account {connector.oauth.accountEmail}</p>
+            ) : null}
             <p className="text-[12px] text-lg-muted">
               {authLine(connector, secretSet)} · last sync {connector.lastSyncAt ? formatWhen(connector.lastSyncAt) : "never"}
             </p>
@@ -85,12 +89,12 @@ export default async function ConnectorsPage({ searchParams }: { searchParams: P
               <div className="flex flex-wrap gap-2">
                 {connector.authType === "oauth" && connector.status !== "ok" ? (
                   <Button asChild variant="black" size="sm">
-                    <a href={`/api/connectors/oauth/start?connectorId=${connector.id}`}>Sign in</a>
+                    <a href={signInHref(connector)}>Sign in</a>
                   </Button>
                 ) : null}
                 {connector.authType === "oauth" && connector.status === "ok" ? (
                   <Button asChild variant="raised" size="sm">
-                    <a href={`/api/connectors/oauth/start?connectorId=${connector.id}`}>Reconnect</a>
+                    <a href={signInHref(connector)}>Reconnect</a>
                   </Button>
                 ) : null}
                 {connector.authType === "oauth" ? (
@@ -179,8 +183,14 @@ export default async function ConnectorsPage({ searchParams }: { searchParams: P
   );
 }
 
+function signInHref(connector: Connector): string {
+  const path = connector.kind === "gmail" ? "/api/connectors/gmail/start" : "/api/connectors/oauth/start";
+  return `${path}?connectorId=${connector.id}`;
+}
+
 function authLine(connector: Connector, secretSet: boolean): string {
   const kind = connectorAuthKind(connector);
+  if (connector.kind === "gmail") return `Gmail · ${statusLabel(connector.status)}`;
   if (kind === "oauth") return `OAuth · ${statusLabel(connector.status)}`;
   if (kind === "bearer") return `${connector.authSecret?.key ?? "Bearer"}: ${secretSet ? "set" : "not set"}`;
   return "No auth";

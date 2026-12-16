@@ -6,6 +6,7 @@ import { Button } from "@sightform/ui";
 import { formatDuration, formatUsd, formatWhen, sumStepCosts } from "@/domain/cost";
 import { isTerminal } from "@/domain/types";
 import { outputOverflows, outputPreview } from "@/components/output-fold";
+import { draftApprovalPreview } from "@/gmail/preview";
 import { decideApprovalAction } from "@/server/actions";
 import type { RunView } from "@/server/view";
 
@@ -105,6 +106,7 @@ export function RunLive({ initial, embedded = false }: { initial: RunView; embed
           <p className="text-[14px] text-lg-body">
             {data.pendingApproval.tool} · {data.pendingApproval.reason}
           </p>
+          <DraftPreview tool={data.pendingApproval.tool} args={data.pendingApproval.args} />
           <p className="whitespace-pre-wrap font-num text-[13px] text-lg-body">{data.pendingApproval.args}</p>
           <input type="hidden" name="runId" value={data.run.id} />
           <input type="hidden" name="approvalId" value={data.pendingApproval.id} />
@@ -128,6 +130,25 @@ export function RunLive({ initial, embedded = false }: { initial: RunView; embed
         </>
       ) : null}
       {data.run.error ? <p className="mt-4 text-[13px] text-lg-ink">{data.run.error}</p> : null}
+    </div>
+  );
+}
+
+function DraftPreview({ tool, args }: { tool: string; args: string }) {
+  let parsed: unknown = args;
+  try {
+    parsed = JSON.parse(args) as unknown;
+  } catch {
+    parsed = args;
+  }
+  const preview = draftApprovalPreview(tool, parsed);
+  if (!preview) return null;
+  return (
+    <div className="grid gap-1 text-[14px] text-lg-body">
+      <p>To: {preview.to}</p>
+      {preview.cc ? <p>Cc: {preview.cc}</p> : null}
+      <p>Subject: {preview.subject}</p>
+      <p className="whitespace-pre-wrap">Body: {preview.body}</p>
     </div>
   );
 }

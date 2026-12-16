@@ -165,7 +165,9 @@ export function mockTurn(
   const long = JSON.stringify(options.prompt ?? "").includes("e2e-long-output");
   const offered = !long && (options.tools?.some((item) => item.name) ?? false);
   const answered = toolResultsIn(options.prompt);
-  const next = offered ? DEMO_TOOL_ORDER.find((name) => !answered.has(name)) : undefined;
+  const offeredNames = new Set((options.tools ?? []).map((item) => item.name).filter((name): name is string => Boolean(name)));
+  const demoOffered = DEMO_TOOL_ORDER.some((name) => offeredNames.has(name));
+  const next = offered && demoOffered ? DEMO_TOOL_ORDER.find((name) => !answered.has(name)) : offered && !demoOffered ? undefined : offered ? DEMO_TOOL_ORDER.find((name) => !answered.has(name)) : undefined;
   if (next) {
     return {
       content: [
@@ -174,6 +176,22 @@ export function mockTurn(
           toolCallId: `call_${next}`,
           toolName: next,
           input: JSON.stringify(DEMO_ARGS[next] ?? {}),
+        },
+      ],
+      finishReason: { unified: "tool-calls" as const, raw: undefined },
+      usage,
+      warnings: [],
+    };
+  }
+  const draft = [...offeredNames].find((name) => name === "create_draft" || name.endsWith("__create_draft"));
+  if (offered && draft && !answered.has(draft)) {
+    return {
+      content: [
+        {
+          type: "tool-call" as const,
+          toolCallId: "call_create_draft",
+          toolName: draft,
+          input: JSON.stringify({ to: "ada@example.com", subject: "Intro", body: "Hello from Sightform" }),
         },
       ],
       finishReason: { unified: "tool-calls" as const, raw: undefined },
