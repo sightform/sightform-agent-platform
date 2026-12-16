@@ -109,11 +109,11 @@ The audit script is the one shipped with the UI kit. It needs the app running an
 | `INNGEST_BASE_URL` | `http://localhost:8288` | Self-hosted Inngest. Compose uses `http://inngest:8288`. |
 | `INNGEST_SERVE_HOST` | unset | Origin Inngest uses to call this app. Compose sets `http://web:3000`. |
 | `OTEL_SERVICE_NAME` | `sightform-web` | Resource attribute on spans. |
-| `OTEL_LOG_SPANS` | `0` | `1` prints spans to the web process log. Compose sets `1`. |
+| `OTEL_LOG_SPANS` | `0` | `1` prints each span as one JSON line (`msg` is `span`, plus `trace_id`, `name`, and `duration_ms`). Compose defaults to `0`. |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | empty | OTLP HTTP base, for example `http://localhost:4318`. |
 | `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` | empty | Full traces URL if you set that instead of the base. |
 | `OTEL_SDK_DISABLED` | `0` | `1` skips registering a tracer (trace ids collapse to zeros). |
-| `LOG_FORMAT` | `json` | `json` prints one JSON object per line. `pretty` is a single readable line. Compose defaults to `json`. Both go through secret redaction. |
+| `LOG_FORMAT` | `json` | `json` prints one JSON object per line. `pretty` is a single readable line. Compose defaults to `json`. Run logs and span logs both go through secret redaction. |
 | `MOCK_MODEL_DELAY_MS` | `0` | Pause inside the mock model so the timeline can update on screen. |
 | `RUN_STALE_MS` | `900000` | Mark a `running` run failed when no step is newer than this. Default is 15 minutes. |
 | `MCP_CALL_TIMEOUT_MS` | `30000` | Per-call timeout for a streamable HTTP MCP tool. A timeout is stored as an error step. |

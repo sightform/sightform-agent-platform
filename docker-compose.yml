@@ -79,7 +79,7 @@ services:
       INNGEST_BASE_URL: http://inngest:8288
       INNGEST_SERVE_HOST: http://web:3000
       OTEL_SERVICE_NAME: sightform-web
-      OTEL_LOG_SPANS: "1"
+      OTEL_LOG_SPANS: ${OTEL_LOG_SPANS:-0}
       LOG_FORMAT: ${LOG_FORMAT:-json}
     depends_on:
       postgres:

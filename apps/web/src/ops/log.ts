@@ -10,6 +10,10 @@ export interface LogFields {
   trace_id?: string;
   step?: string;
   tool?: string;
+  /** Span name. Set on span log lines. */
+  name?: string;
+  /** Span length in milliseconds. Set on span log lines. */
+  duration_ms?: string;
 }
 
 /** One line. JSON unless LOG_FORMAT=pretty. Secrets are stripped before the line is returned. */
@@ -23,6 +27,8 @@ export function formatLogLine(fields: LogFields, env: Record<string, string | un
   if (fields.trace_id) body.trace_id = fields.trace_id;
   if (fields.step) body.step = fields.step;
   if (fields.tool) body.tool = fields.tool;
+  if (fields.name) body.name = fields.name;
+  if (fields.duration_ms) body.duration_ms = fields.duration_ms;
   const pretty = env.LOG_FORMAT === "pretty";
   const line = pretty
     ? [body.level, body.msg, ...Object.entries(body).filter(([key]) => key !== "level" && key !== "msg").map(([key, value]) => `${key}=${value}`)].join(" ")

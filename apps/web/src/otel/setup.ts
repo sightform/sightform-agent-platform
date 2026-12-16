@@ -3,7 +3,6 @@ import { resourceFromAttributes } from "@opentelemetry/resources";
 import { ATTR_SERVICE_NAME } from "@opentelemetry/semantic-conventions";
 import {
   BatchSpanProcessor,
-  ConsoleSpanExporter,
   NoopSpanProcessor,
   SimpleSpanProcessor,
   type SpanProcessor,
@@ -12,6 +11,7 @@ import { NodeTracerProvider } from "@opentelemetry/sdk-trace-node";
 import { installRedactingConsole, noteEnvSecrets } from "@/gateway/redact";
 import { startMetrics } from "@/otel/metrics";
 import { RedactingSpanProcessor } from "@/otel/redact-spans";
+import { JsonLineSpanExporter } from "@/otel/span-log";
 
 let started = false;
 
@@ -27,7 +27,7 @@ export function startTelemetry(): void {
     processors.push(new BatchSpanProcessor(new OTLPTraceExporter()));
   }
   if (process.env.OTEL_LOG_SPANS === "1") {
-    processors.push(new SimpleSpanProcessor(new ConsoleSpanExporter()));
+    processors.push(new SimpleSpanProcessor(new JsonLineSpanExporter()));
   }
   if (processors.length === 0) processors.push(new NoopSpanProcessor());
   const provider = new NodeTracerProvider({
