@@ -144,6 +144,7 @@ function health(run: Run | undefined): string {
   if (!run) return "—";
   if (run.status === "succeeded") return "ok";
   if (run.status === "failed" || run.status === "budget_exceeded") return "failing";
+  if (run.status === "outcome_unknown") return "needs attention";
   if (run.status === "waiting_approval") return "waiting";
   return run.status;
 }

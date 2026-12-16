@@ -38,6 +38,7 @@ export default defineConfig({
           SEED_JOB_HUNT: "1",
           MOCK_MODEL_DELAY_MS: "600",
           OTEL_LOG_SPANS: "0",
+          CRASH_WRITE_FLAG: "/tmp/sf-crash-write",
           OTEL_SDK_DISABLED: "0",
           APP_ORIGIN: `http://127.0.0.1:${port}`,
           GOOGLE_OAUTH_CLIENT_ID: "e2e-google-client",

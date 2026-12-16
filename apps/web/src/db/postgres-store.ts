@@ -8,7 +8,7 @@ import { drizzle as drizzlePglite } from "drizzle-orm/pglite";
 import { Pool } from "pg";
 import { hashPassword, verifyPassword } from "@/domain/password";
 import { DEFAULT_APPROVAL } from "@/domain/types";
-import type { Agent, AgentVersion, Approval, Connector, Org, Role, Run, RunStatus, RunTrigger, SettingsChange, Step, StepDraft, User } from "@/domain/types";
+import type { Agent, AgentVersion, Approval, Connector, Org, Role, Run, RunStatus, RunTrigger, SettingsChange, Step, StepDraft, ToolCall, User } from "@/domain/types";
 import type { NewAgent, NewRun, RunPatch, Store } from "@/seams/store";
 import { SCHEMA_SQL, agentVersionsTable, agentsTable, approvalsTable, connectorsTable, orgTable, runsTable, secretBlobsTable, settingsChangesTable, stepsTable, usersTable, webhookReceiptsTable } from "./schema";
 import { redactValue } from "@/gateway/redact";
@@ -286,6 +286,14 @@ function buildStore(db: DB): Store {
         };
         await db.insert(stepsTable).values(row);
         return stepFrom(row);
+      },
+      async updateStep(id, call: ToolCall) {
+        const [row] = await db.select().from(stepsTable).where(eq(stepsTable.id, id));
+        if (!row || row.kind !== "tool") throw new Error(`Step ${id} not found`);
+        const endedAt = new Date();
+        const payload = { ...(row.payload as Record<string, unknown>), call: redactValue(call) };
+        await db.update(stepsTable).set({ payload, endedAt }).where(eq(stepsTable.id, id));
+        return stepFrom({ ...row, payload, endedAt });
       },
       async steps(runId) {
         const rows = await db.select().from(stepsTable).where(eq(stepsTable.runId, runId)).orderBy(asc(stepsTable.idx));

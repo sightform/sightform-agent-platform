@@ -10,6 +10,7 @@ import { clientSecretKey, connectorAuthKind, connectorBearer, disconnectOAuth, i
 import { isEnvVarName } from "@/seams/secrets";
 import { cronValid } from "@/triggers/schedule";
 import { WEBHOOK_SECRET_REF } from "@/triggers/webhook";
+import { markUnknownDone, retryUnknownWrite } from "@/runtime/execute";
 import { getEngine, getModels, getSecrets, getStore } from "@/server/container";
 import { currentSession } from "@/server/session";
 
@@ -290,6 +291,18 @@ export async function testRunAction(formData: FormData): Promise<void> {
   });
   await getEngine().enqueue(run.id);
   redirect(`/agents/${agent.id}?test=${run.id}`);
+}
+
+export async function resolveUnknownAction(formData: FormData): Promise<void> {
+  const session = await currentSession();
+  const runId = String(formData.get("runId") ?? "");
+  if (!session) redirect("/login");
+  if (session.role !== "owner") redirect(`/runs/${runId}`);
+  const decision = String(formData.get("decision") ?? "");
+  const store = await getStore();
+  if (decision === "retry") await retryUnknownWrite(store, getSecrets(), runId);
+  else await markUnknownDone(store, runId);
+  redirect(`/runs/${runId}`);
 }
 
 export async function decideApprovalAction(formData: FormData): Promise<void> {

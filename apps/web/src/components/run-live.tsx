@@ -7,7 +7,7 @@ import { formatDuration, formatUsd, formatWhen, sumStepCosts } from "@/domain/co
 import { isTerminal } from "@/domain/types";
 import { outputOverflows, outputPreview } from "@/components/output-fold";
 import { draftApprovalPreview } from "@/gmail/preview";
-import { decideApprovalAction } from "@/server/actions";
+import { decideApprovalAction, resolveUnknownAction } from "@/server/actions";
 import type { RunView } from "@/server/view";
 
 export function RunLive({ initial, embedded = false }: { initial: RunView; embedded?: boolean }) {
@@ -84,6 +84,8 @@ export function RunLive({ initial, embedded = false }: { initial: RunView; embed
                   {step.idx + 1} {step.kind}
                   {step.model ? ` · ${step.model}` : ""}
                   {step.tool ? ` · ${step.tool}` : ""}
+                  {step.toolStatus === "outcome_unknown" ? " · outcome unknown" : ""}
+                  {step.toolStatus === "in_progress" ? " · in progress" : ""}
                 </button>
                 <p className="font-num text-[12px] text-lg-ink">
                   {step.kind === "llm" ? `${step.tokensIn} in / ${step.tokensOut} out · ${formatUsd(step.costUsd ?? 0)} · ` : ""}
@@ -128,6 +130,21 @@ export function RunLive({ initial, embedded = false }: { initial: RunView; embed
             <FoldedOutput text={data.run.output} />
           </div>
         </>
+      ) : null}
+      {data.run.status === "outcome_unknown" ? (
+        <form action={resolveUnknownAction} className="sf-plate mt-4 grid gap-3 p-4">
+          <h2 className="text-[16px] text-lg-ink">Outcome unknown</h2>
+          <p className="text-[14px] text-lg-body">This write may have reached the other system. The outcome was not stored. Mark it done, or retry the call once.</p>
+          <input type="hidden" name="runId" value={data.run.id} />
+          <div className="flex gap-2">
+            <Button type="submit" name="decision" value="done" variant="black">
+              Mark done
+            </Button>
+            <Button type="submit" name="decision" value="retry" variant="raised">
+              Retry once
+            </Button>
+          </div>
+        </form>
       ) : null}
       {data.run.error ? <p className="mt-4 text-[13px] text-lg-ink">{data.run.error}</p> : null}
     </div>

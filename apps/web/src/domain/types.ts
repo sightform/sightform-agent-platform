@@ -164,7 +164,11 @@ export type RunStatus =
   | "succeeded"
   | "failed"
   | "cancelled"
-  | "budget_exceeded";
+  | "budget_exceeded"
+  | "outcome_unknown";
+
+/** Stored on a tool step. Missing means a completed call from before this field existed. */
+export type ToolCallStatus = "in_progress" | "succeeded" | "failed" | "outcome_unknown";
 
 export interface Run {
   id: ID;
@@ -198,10 +202,13 @@ export interface ToolCall {
   result?: unknown;
   error?: string;
   ms: number;
-      idempotencyKey: string;
-      /** Set when the result came from an external connector and must be fenced. */
-      untrusted?: boolean;
-      retries?: number;
+  idempotencyKey: string;
+  /** Set when the result came from an external connector and must be fenced. */
+  untrusted?: boolean;
+  retries?: number;
+  status?: ToolCallStatus;
+  /** Owner-initiated retries. Automatic replays do not increment this. */
+  manualRetries?: number;
 }
 
 export type Step =
@@ -278,5 +285,5 @@ export const APPROVAL_TIMEOUT_MESSAGE = "Approval timed out and was denied.";
 export const APPROVAL_REJECTED_MESSAGE = "Rejected.";
 
 export function isTerminal(status: RunStatus): boolean {
-  return status === "succeeded" || status === "failed" || status === "cancelled" || status === "budget_exceeded";
+  return status === "succeeded" || status === "failed" || status === "cancelled" || status === "budget_exceeded" || status === "outcome_unknown";
 }

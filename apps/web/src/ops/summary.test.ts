@@ -79,6 +79,12 @@ describe("ops summary", () => {
     expect(month?.pendingApprovals).toBe(2);
     expect(JSON.stringify(windows)).not.toContain(secret);
   });
+
+  it("counts outcome_unknown runs", () => {
+    const unknown = run("u1", "outcome_unknown", hoursAgo(1), 100, 0, 0, 0, "A write may have reached the other system, and the outcome was not stored.");
+    const windows = summarizeOps({ now, runs: [unknown], steps: [], approvals: [], connectors: [], includeTests: false });
+    expect(windows.find((item) => item.label === "Today")?.byStatus.outcome_unknown).toBe(1);
+  });
 });
 
 describe("ops logs", () => {

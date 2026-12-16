@@ -1,3 +1,4 @@
+import { existsSync, unlinkSync } from "node:fs";
 import { generateText, jsonSchema, tool, type ModelMessage, type ToolSet } from "ai";
 import { trace, type Span, SpanStatusCode } from "@opentelemetry/api";
 import { agentDailyCapMessage, budgetDecision, costUsd, dailyCapMessage, dailyCapReached, estimateCallUsd, sumStepCosts } from "@/domain/cost";
@@ -9,6 +10,7 @@ import {
   type Connector,
   type ConnectorTool,
   type Run,
+  type Step,
   type ToolCall,
   type ToolGrant,
 } from "@/domain/types";
@@ -18,6 +20,7 @@ import {
   forcesApprovalWhenTainted,
   gateTool,
   isExternalConnector,
+  isWriteCapable,
   taintSourceLabel,
   toolEffect,
   WEBHOOK_TAINT_SOURCE,
@@ -37,6 +40,15 @@ import type { SecretStore } from "@/seams/secrets";
 import type { Store } from "@/seams/store";
 
 const NOT_GRANTED = "Not granted to this agent";
+const UNKNOWN_OUTCOME = "A write may have reached the other system, and the outcome was not stored.";
+
+/** Thrown to simulate the process dying after an external call and before the outcome is stored. */
+export class ProcessDied extends Error {
+  constructor() {
+    super("process died");
+    this.name = "ProcessDied";
+  }
+}
 
 export interface ExecuteDeps {
   store: Store;
@@ -47,6 +59,8 @@ export interface ExecuteDeps {
   timeoutMs?: number;
   /** Inngest attempt number. Zero for the inline engine. */
   attempt?: number;
+  /** Test hook. Runs after the external call returns and before the outcome is stored. */
+  afterExternalCall?: () => void;
 }
 
 /**
@@ -74,7 +88,17 @@ export async function executeAgentRun(runId: string, deps?: Partial<ExecuteDeps>
 }
 
 async function resolveDeps(deps?: Partial<ExecuteDeps>): Promise<ExecuteDeps> {
-  if (deps?.store && deps.models) return { store: deps.store, models: deps.models, secrets: deps.secrets, wait: deps.wait, timeoutMs: deps.timeoutMs };
+  if (deps?.store && deps.models) {
+    return {
+      store: deps.store,
+      models: deps.models,
+      secrets: deps.secrets,
+      wait: deps.wait,
+      timeoutMs: deps.timeoutMs,
+      attempt: deps.attempt,
+      afterExternalCall: deps.afterExternalCall,
+    };
+  }
   const { getStore, getModels, getSecrets } = await import("@/server/container");
   return {
     store: deps?.store ?? (await getStore()),
@@ -86,6 +110,8 @@ async function resolveDeps(deps?: Partial<ExecuteDeps>): Promise<ExecuteDeps> {
 async function runLoop(runId: string, deps: ExecuteDeps, span: Span): Promise<Run | null> {
   const { store, models } = deps;
   await sweepStaleRuns(store);
+  const interrupted = await closeUnknownWrites(store, runId);
+  if (interrupted) return interrupted;
   const claimed = await store.runs.claim(runId);
   if (!claimed) return store.runs.get(runId);
 
@@ -138,6 +164,7 @@ async function runLoop(runId: string, deps: ExecuteDeps, span: Span): Promise<Ru
       return stopForBudget(store, run.id, run.costUsd);
     }
     await executeApprovedTools(store, secrets, run.id, snapshot, connectors);
+    if ((await store.runs.get(run.id))?.status === "outcome_unknown") return store.runs.get(run.id);
 
     const messages = await history(store, run);
     const started = new Date();
@@ -205,7 +232,8 @@ async function runLoop(runId: string, deps: ExecuteDeps, span: Span): Promise<Ru
       }
 
       for (const call of calls) {
-        const outcome = await settleToolCall(store, secrets, run.id, snapshot, connectors, call, timeoutMs);
+        const outcome = await settleToolCall(store, secrets, run.id, snapshot, connectors, call, timeoutMs, deps);
+        if (outcome === "unknown") return store.runs.get(run.id);
         if (outcome !== "waiting") continue;
         if (waitMode === "return") return store.runs.get(run.id);
         const pending = (await store.approvals.forRun(run.id)).find((item) => item.status === "pending");
@@ -213,8 +241,10 @@ async function runLoop(runId: string, deps: ExecuteDeps, span: Span): Promise<Ru
         const denied = await holdForDecision(store, run.id, pending.id, pending.expiresAt.getTime() - Date.now());
         if (denied) return denied;
         await executeApprovedTools(store, secrets, run.id, snapshot, connectors);
+        if ((await store.runs.get(run.id))?.status === "outcome_unknown") return store.runs.get(run.id);
       }
     } catch (error) {
+      if (error instanceof ProcessDied) throw error;
       const message = error instanceof Error ? error.message : "Model call failed";
       const ended = new Date();
       recordModelError();
@@ -299,6 +329,7 @@ async function history(store: Store, run: Run): Promise<ModelMessage[]> {
   const connectors = await store.connectors.list();
   for (const step of await store.runs.steps(run.id)) {
     if (step.kind !== "tool") continue;
+    if (step.call.status === "in_progress" || step.call.status === "outcome_unknown") continue;
     const id = step.call.idempotencyKey;
     const connector = connectors.find((item) => item.id === step.call.connectorId);
     const raw = plainText(step.call);
@@ -331,9 +362,10 @@ async function settleToolCall(
   connectors: Connector[],
   call: ToolRequest,
   timeoutMs: number,
-): Promise<"recorded" | "waiting"> {
+  deps?: ExecuteDeps,
+): Promise<"recorded" | "waiting" | "unknown"> {
   const key = idempotencyKey(runId, call.toolCallId);
-  if (await hasToolKey(store, runId, key)) return "recorded";
+  if (await settledToolKey(store, runId, key)) return "recorded";
   const resolved = resolveToolCall(call.toolName, connectors, snapshot.tools);
   const args = callArgs(call.input);
   const spec = toolSpec(connectors, resolved.connectorId, resolved.tool);
@@ -390,8 +422,7 @@ async function settleToolCall(
     await store.runs.update(runId, { status: "waiting_approval" });
     return "waiting";
   }
-  await executeGrantedTool(store, secrets, connectors, runId, resolved, args, key);
-  return "recorded";
+  return executeGrantedTool(store, secrets, connectors, runId, resolved, args, key, deps);
 }
 
 /** Runs an approved write that has not been stored under its tool-call key. */
@@ -409,7 +440,7 @@ async function executeApprovedTools(
     const approval = approvals.find((item) => item.id === step.approvalId);
     if (approval?.status !== "approved") continue;
     const key = idempotencyKey(runId, step.toolCallId);
-    if (steps.some((item) => item.kind === "tool" && item.call.idempotencyKey === key)) continue;
+    if (steps.some((item) => item.kind === "tool" && item.call.idempotencyKey === key && isSettled(item.call))) continue;
     const resolved = { connectorId: approval.connectorId || MOCK_CONNECTOR_ID, tool: approval.tool };
     const spec = toolSpec(connectors, resolved.connectorId, resolved.tool);
     if (spec?.allowed === false) continue;
@@ -423,7 +454,8 @@ async function executeApprovedTools(
       hints: spec ? effectiveHints(spec) : undefined,
     });
     if (decision !== "allow") continue;
-    await executeGrantedTool(store, secrets, connectors, runId, resolved, approval.args, key);
+    const outcome = await executeGrantedTool(store, secrets, connectors, runId, resolved, approval.args, key);
+    if (outcome === "unknown") return;
   }
 }
 
@@ -443,9 +475,26 @@ async function approvalForCall(store: Store, runId: string, toolCallId: string) 
   return store.approvals.get(marker.approvalId);
 }
 
-async function hasToolKey(store: Store, runId: string, key: string): Promise<boolean> {
+async function settledToolKey(store: Store, runId: string, key: string): Promise<boolean> {
+  const step = await toolStepByKey(store, runId, key);
+  return step ? isSettled(step.call) : false;
+}
+
+function isSettled(call: ToolCall): boolean {
+  if (call.status === "succeeded" || call.status === "failed") return true;
+  if (call.status === "in_progress" || call.status === "outcome_unknown") return false;
+  return call.result !== undefined || call.error !== undefined;
+}
+
+function guardedWrite(connector: Connector | undefined | null, spec: ConnectorTool | undefined): boolean {
+  if (!connector || !isExternalConnector(connector) || !spec) return false;
+  return isWriteCapable(spec);
+}
+
+async function toolStepByKey(store: Store, runId: string, key: string): Promise<Extract<Step, { kind: "tool" }> | undefined> {
   const steps = await store.runs.steps(runId);
-  return steps.some((step) => step.kind === "tool" && step.call.idempotencyKey === key);
+  const step = steps.find((item) => item.kind === "tool" && item.call.idempotencyKey === key);
+  return step?.kind === "tool" ? step : undefined;
 }
 
 async function executeGrantedTool(
@@ -456,10 +505,40 @@ async function executeGrantedTool(
   resolved: { connectorId: string; tool: string },
   args: unknown,
   key: string,
-): Promise<void> {
-  if (await hasToolKey(store, runId, key)) return;
+  deps?: ExecuteDeps,
+  force = false,
+): Promise<"recorded" | "unknown"> {
   const connector = connectors.find((item) => item.id === resolved.connectorId) ?? (await store.connectors.get(resolved.connectorId));
+  const spec = toolSpec(connectors, resolved.connectorId, resolved.tool);
+  const guard = guardedWrite(connector, spec);
+  const existing = await toolStepByKey(store, runId, key);
+  if (guard && existing && !force) {
+    if (existing.call.status === "in_progress") {
+      await markUnknown(store, runId, existing.id, existing.call);
+      return "unknown";
+    }
+    if (isSettled(existing.call) || existing.call.status === "outcome_unknown") return existing.call.status === "outcome_unknown" ? "unknown" : "recorded";
+  }
+  if (!guard && existing && isSettled(existing.call)) return "recorded";
   const started = Date.now();
+  let stepId = existing?.id;
+  if (guard) {
+    const now = new Date();
+    const call: ToolCall = {
+      connectorId: resolved.connectorId,
+      tool: resolved.tool,
+      args,
+      ms: 0,
+      idempotencyKey: key,
+      status: "in_progress",
+      manualRetries: existing?.call.manualRetries,
+    };
+    if (stepId) await store.runs.updateStep(stepId, call);
+    else {
+      const created = await store.runs.appendStep(runId, { kind: "tool", call, startedAt: now, endedAt: now });
+      stepId = created.id;
+    }
+  }
   const external = connector ? isExternalConnector(connector) : false;
   const gmail = connector ? isGmailConnector(connector) : false;
   const oauth = connector ? connectorAuthKind(connector) === "oauth" : false;
@@ -474,14 +553,70 @@ async function executeGrantedTool(
         timeoutMs: mcpCallTimeoutMs(),
         refresh: oauth ? () => connectorBearer(connector, secrets, { forceRefresh: true }) : undefined,
         signInName: oauth ? connector.name : undefined,
+        idempotencyKey: guard ? key : undefined,
       })
     : callMockTool(resolved.tool);
+  if (deps?.afterExternalCall) deps.afterExternalCall();
+  if (guard && consumeCrashFlag()) throw new ProcessDied();
   if (isNeedsSignIn(raw.error)) {
     if (connector) await store.connectors.save({ ...connector, status: "needs_signin", statusMessage: needsSignInMessage(connector.name) });
     throw new Error(raw.error);
   }
   if (external && connector) await markTainted(store, runId, taintSourceLabel(connector.name, resolved.tool));
+  if (guard && stepId) {
+    const prior = (await toolStepByKey(store, runId, key))?.call;
+    await store.runs.updateStep(stepId, {
+      connectorId: resolved.connectorId,
+      tool: resolved.tool,
+      args,
+      result: raw.result,
+      error: raw.error,
+      ms: Date.now() - started,
+      idempotencyKey: key,
+      untrusted: external || undefined,
+      status: raw.error ? "failed" : "succeeded",
+      manualRetries: prior?.manualRetries,
+    });
+    if (raw.error) {
+      recordToolError(connector?.name ?? resolved.connectorId, resolved.tool);
+      const current = await store.runs.get(runId);
+      logEvent({ level: "error", msg: raw.error, run_id: runId, agent_id: current?.agentId, trace_id: current?.traceId, step: "tool", tool: resolved.tool });
+    }
+    return "recorded";
+  }
   await recordTool(store, secrets, connectors, runId, resolved, args, raw, Date.now() - started, key, external);
+  return "recorded";
+}
+
+async function closeUnknownWrites(store: Store, runId: string): Promise<Run | null> {
+  const steps = await store.runs.steps(runId);
+  const open = steps.filter((step) => step.kind === "tool" && step.call.status === "in_progress");
+  if (open.length === 0) return null;
+  for (const step of open) {
+    if (step.kind !== "tool") continue;
+    await store.runs.updateStep(step.id, { ...step.call, status: "outcome_unknown" });
+  }
+  return markRunUnknown(store, runId);
+}
+
+async function markUnknown(store: Store, runId: string, stepId: string, call: ToolCall): Promise<void> {
+  await store.runs.updateStep(stepId, { ...call, status: "outcome_unknown" });
+  await markRunUnknown(store, runId);
+}
+
+async function markRunUnknown(store: Store, runId: string): Promise<Run> {
+  const now = new Date();
+  const run = await store.runs.update(runId, { status: "outcome_unknown", endedAt: now, error: UNKNOWN_OUTCOME });
+  logEvent({ level: "error", msg: UNKNOWN_OUTCOME, run_id: run.id, agent_id: run.agentId, trace_id: run.traceId, step: "tool" });
+  recordRunFinished(run);
+  return run;
+}
+
+function consumeCrashFlag(): boolean {
+  const flag = process.env.CRASH_WRITE_FLAG;
+  if (!flag || !existsSync(flag)) return false;
+  unlinkSync(flag);
+  return true;
 }
 
 async function readSecret(secrets: SecretStore | undefined, connector: Connector): Promise<string | null> {
@@ -518,7 +653,7 @@ async function recordTool(
   key: string,
   untrusted = false,
 ): Promise<void> {
-  if (await hasToolKey(store, runId, key)) return;
+  if (await settledToolKey(store, runId, key)) return;
   const connector = connectors.find((item) => item.id === resolved.connectorId) ?? (await store.connectors.get(resolved.connectorId));
   if (connector) await readSecret(secrets, connector);
   const now = new Date();
@@ -546,6 +681,7 @@ async function recordTool(
       ms,
       idempotencyKey: key,
       untrusted: untrusted || undefined,
+      status: raw.error ? "failed" : "succeeded",
     },
     startedAt: now,
     endedAt: now,
@@ -589,6 +725,42 @@ async function pollDecision(store: Store, approvalId: string, timeoutMs: number)
     if (Date.now() >= deadline) return null;
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
+}
+
+export async function markUnknownDone(store: Store, runId: string): Promise<Run | null> {
+  const run = await store.runs.get(runId);
+  if (!run || run.status !== "outcome_unknown") return run;
+  return store.runs.update(runId, { status: "succeeded", endedAt: new Date(), error: "" });
+}
+
+export async function retryUnknownWrite(store: Store, secrets: SecretStore | undefined, runId: string): Promise<Run | null> {
+  const run = await store.runs.get(runId);
+  if (!run || run.status !== "outcome_unknown") return run;
+  const steps = await store.runs.steps(runId);
+  const step = steps.find((item) => item.kind === "tool" && item.call.status === "outcome_unknown");
+  if (!step || step.kind !== "tool") return run;
+  if ((step.call.manualRetries ?? 0) >= 1) return run;
+  const connectors = await store.connectors.list();
+  await store.runs.update(runId, { status: "running", error: "" });
+  const outcome = await executeGrantedTool(
+    store,
+    secrets,
+    connectors,
+    runId,
+    { connectorId: step.call.connectorId, tool: step.call.tool },
+    step.call.args,
+    step.call.idempotencyKey,
+    undefined,
+    true,
+  );
+  if (outcome === "unknown") return store.runs.get(runId);
+  const updated = await toolStepByKey(store, runId, step.call.idempotencyKey);
+  const failed = updated?.kind === "tool" && updated.call.status === "failed";
+  return store.runs.update(runId, {
+    status: failed ? "failed" : "succeeded",
+    endedAt: new Date(),
+    error: failed && updated?.kind === "tool" ? (updated.call.error ?? "Tool failed") : "",
+  });
 }
 
 export async function denyApprovalWait(

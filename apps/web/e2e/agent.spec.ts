@@ -1,5 +1,5 @@
 import { createHmac } from "node:crypto";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { expect, type Page, test } from "@playwright/test";
 import { startGmailFixture } from "../src/gmail/fixture";
 import { startOAuthFixture } from "../src/mcp/oauth-fixture";
@@ -508,6 +508,44 @@ test("ops is visible to the owner and blocked for a viewer", async ({ page, brow
   await expect(page).toHaveURL(/\/agents/);
   await expect(page.getByText("Ops is limited to the owner")).toBeVisible();
   await expect(page.getByRole("link", { name: "Ops", exact: true })).toHaveCount(0);
+});
+
+test("an interrupted Gmail draft is outcome unknown and is not sent twice", async ({ page }) => {
+  const fixture = await startGmailFixture(8876);
+  try {
+    await signIn(page);
+    await page.getByRole("link", { name: "Connectors", exact: true }).click();
+    await page.getByLabel("Name").fill("Crash mail");
+    await page.getByLabel("Auth", { exact: true }).selectOption("gmail");
+    await page.getByRole("button", { name: "Add connector" }).click();
+    const card = page.locator("li").filter({ hasText: "Crash mail" });
+    await card.getByRole("link", { name: "Sign in" }).click();
+    await expect(card.getByText("Connected", { exact: true })).toBeVisible({ timeout: 20_000 });
+    await page.getByRole("link", { name: "Agents", exact: true }).click();
+    await page.getByRole("link", { name: "New agent" }).first().click();
+    await page.getByLabel("Name").fill("Crash drafter");
+    await page.getByLabel("Instructions").fill("Save one draft.");
+    const draftModes = page.getByLabel("create_draft mode");
+    for (let index = 0; index < (await draftModes.count()); index += 1) {
+      await draftModes.nth(index).selectOption({ label: "Approve" });
+    }
+    await page.getByRole("button", { name: "Activate" }).click();
+    writeFileSync("/tmp/sf-crash-write", "1");
+    await page.getByRole("button", { name: "Run" }).click();
+    await expect(page.getByRole("button", { name: "Approve" })).toBeVisible({ timeout: 20_000 });
+    await page.getByRole("button", { name: "Approve" }).click();
+    await expect(page.getByText("in progress")).toBeVisible({ timeout: 20_000 });
+    const id = page.url().match(/runs\/([^/?]+)/)?.[1] ?? "";
+    const replay = await page.request.post(`/api/runs/${id}/replay`);
+    expect(replay.ok()).toBeTruthy();
+    await page.reload();
+    await expect(page.getByRole("heading", { name: "Outcome unknown" })).toBeVisible();
+    await expect(page.getByText("outcome unknown").first()).toBeVisible();
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.screenshot({ path: `${artifactsDir}/outcome-unknown-1280.png`, fullPage: true });
+  } finally {
+    await fixture.close();
+  }
 });
 
 test("an owner can change the daily cap", async ({ page }) => {

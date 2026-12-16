@@ -4,12 +4,16 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 export interface GmailFixture {
   origin: string;
   capturedRaw: string | null;
+  draftPosts: number;
+  listGets: number;
   close: () => Promise<void>;
 }
 
 /** Local stand-in for Google's token and Gmail draft endpoints. */
 export async function startGmailFixture(port = 0): Promise<GmailFixture> {
   let capturedRaw: string | null = null;
+  let draftPosts = 0;
+  let listGets = 0;
   const codes = new Map<string, string>();
   const httpServer = createServer((req, res) => {
     void handle(req, res).catch(() => {
@@ -62,10 +66,12 @@ export async function startGmailFixture(port = 0): Promise<GmailFixture> {
     if (url.pathname === "/gmail/v1/users/me/drafts" && req.method === "POST") {
       const body = JSON.parse(await readBody(req)) as { message?: { raw?: string } };
       capturedRaw = body.message?.raw ?? null;
+      draftPosts += 1;
       sendJson(res, { id: "draft-e2e-1", message: { id: "msg-1" } });
       return;
     }
     if (url.pathname === "/gmail/v1/users/me/drafts") {
+      listGets += 1;
       sendJson(res, { drafts: [{ id: "draft-e2e-1" }] });
       return;
     }
@@ -79,6 +85,12 @@ export async function startGmailFixture(port = 0): Promise<GmailFixture> {
     origin: `http://127.0.0.1:${bound}`,
     get capturedRaw() {
       return capturedRaw;
+    },
+    get draftPosts() {
+      return draftPosts;
+    },
+    get listGets() {
+      return listGets;
     },
     close: () =>
       new Promise((resolve, reject) => {

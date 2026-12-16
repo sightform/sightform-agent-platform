@@ -43,6 +43,7 @@ export interface RunView {
     error?: string;
     retries?: number;
     idempotencyKey?: string;
+    toolStatus?: string;
   }>;
   pendingApproval: {
     id: string;
@@ -119,6 +120,7 @@ export function toRunView(run: Run, steps: Step[], agentName: string, approvals:
           error: step.call.error,
           retries: step.call.retries ?? 0,
           idempotencyKey: step.call.idempotencyKey,
+          toolStatus: step.call.status,
         };
       }
       const approval = approvals.find((item) => item.id === step.approvalId);

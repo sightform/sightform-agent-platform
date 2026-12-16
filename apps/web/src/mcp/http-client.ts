@@ -76,6 +76,8 @@ export async function callStreamableTool(input: {
   timeoutMs: number;
   refresh?: () => Promise<string | null>;
   signInName?: string;
+  /** Sent as Idempotency-Key. Gmail drafts do not accept one; the stored row is the guard. */
+  idempotencyKey?: string;
 }): Promise<{ result?: unknown; error?: string }> {
   if (input.signInName && !input.secret) return { error: needsSignInMessage(input.signInName) };
   const timer = new Promise<never>((_, reject) => {
@@ -83,7 +85,7 @@ export async function callStreamableTool(input: {
   });
   try {
     const result = await Promise.race([
-      withAuth(input.url, input.secret, { refresh: input.refresh, signInName: input.signInName }, (client) =>
+      withAuth(input.url, input.secret, { refresh: input.refresh, signInName: input.signInName, idempotencyKey: input.idempotencyKey }, (client) =>
         client.callTool(
           { name: input.name, arguments: asArgs(input.args) },
           undefined,
@@ -103,18 +105,18 @@ export async function callStreamableTool(input: {
 async function withAuth<T>(
   url: string,
   secret: string | null,
-  auth: { refresh?: () => Promise<string | null>; signInName?: string } | undefined,
+  auth: { refresh?: () => Promise<string | null>; signInName?: string; idempotencyKey?: string } | undefined,
   run: (client: Client) => Promise<T>,
 ): Promise<T> {
   try {
-    return await withClient(url, secret, run);
+    return await withClient(url, secret, auth?.idempotencyKey, run);
   } catch (error) {
     const message = mcpError(error, secret);
     if (!auth?.refresh || !isUnauthorized(message)) throw new Error(message);
     const next = await auth.refresh();
     if (!next) throw new Error(auth.signInName ? needsSignInMessage(auth.signInName) : message);
     try {
-      return await withClient(url, next, run);
+      return await withClient(url, next, auth.idempotencyKey, run);
     } catch (retryError) {
       const retry = mcpError(retryError, next);
       if (isUnauthorized(retry) && auth.signInName) throw new Error(needsSignInMessage(auth.signInName));
@@ -123,9 +125,12 @@ async function withAuth<T>(
   }
 }
 
-async function withClient<T>(url: string, secret: string | null, run: (client: Client) => Promise<T>): Promise<T> {
+async function withClient<T>(url: string, secret: string | null, idempotencyKey: string | undefined, run: (client: Client) => Promise<T>): Promise<T> {
+  const headers: Record<string, string> = {};
+  if (secret) headers.Authorization = `Bearer ${secret}`;
+  if (idempotencyKey) headers["Idempotency-Key"] = idempotencyKey;
   const transport = new StreamableHTTPClientTransport(new URL(url), {
-    requestInit: secret ? { headers: { Authorization: `Bearer ${secret}` } } : undefined,
+    requestInit: Object.keys(headers).length > 0 ? { headers } : undefined,
   });
   const client = new Client({ name: "sightform", version: "0.1.0" });
   await client.connect(transport);

@@ -1,4 +1,4 @@
-import type { Agent, AgentStatus, AgentVersion, Approval, Connector, ID, ModelRef, Org, Role, Run, RunStatus, RunTrigger, SettingsChange, Step, StepDraft, ToolGrant, User } from "@/domain/types";
+import type { Agent, AgentStatus, AgentVersion, Approval, Connector, ID, ModelRef, Org, Role, Run, RunStatus, RunTrigger, SettingsChange, Step, StepDraft, ToolCall, ToolGrant, User } from "@/domain/types";
 
 export interface NewAgent {
   name: string;
@@ -82,6 +82,8 @@ export interface Store {
     claim: (id: ID) => Promise<Run | null>;
     update: (id: ID, patch: RunPatch) => Promise<Run>;
     appendStep: (runId: ID, step: StepDraft) => Promise<Step>;
+    /** Replace the payload of a tool step. Used to finish or close an in-progress write. */
+    updateStep: (id: ID, call: ToolCall) => Promise<Step>;
     steps: (runId: ID) => Promise<Step[]>;
     spendToday: (agentId?: ID) => Promise<number>;
     countToday: (agentId?: ID) => Promise<number>;

@@ -8,6 +8,7 @@ export const RUN_STATUSES: RunStatus[] = [
   "failed",
   "cancelled",
   "budget_exceeded",
+  "outcome_unknown",
 ];
 
 const NOT_MODEL_FAILURE = [
@@ -165,6 +166,7 @@ function emptyStatuses(): Record<RunStatus, number> {
     failed: 0,
     cancelled: 0,
     budget_exceeded: 0,
+    outcome_unknown: 0,
   };
 }
 

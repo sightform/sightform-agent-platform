@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { hashPassword, verifyPassword } from "@/domain/password";
-import type { Agent, AgentVersion, Approval, Connector, Org, Run, SettingsChange, Step, StepDraft, User } from "@/domain/types";
+import type { Agent, AgentVersion, Approval, Connector, Org, Run, SettingsChange, Step, StepDraft, ToolCall, User } from "@/domain/types";
 import type { NewAgent, NewRun, RunPatch, Store } from "@/seams/store";
 import { redactValue } from "@/gateway/redact";
 import { snapshotAgent } from "./version-snapshot";
@@ -178,6 +178,13 @@ export function createMemoryStore(): Store {
         const idx = steps.filter((step) => step.runId === runId).length;
         const step = { ...safe, id: randomUUID(), runId, idx } as Step;
         steps.push(step);
+        return step;
+      },
+      async updateStep(id, call) {
+        const step = steps.find((item) => item.id === id);
+        if (!step || step.kind !== "tool") throw new Error(`Step ${id} not found`);
+        step.call = redactValue(call);
+        step.endedAt = new Date();
         return step;
       },
       async steps(runId) {
