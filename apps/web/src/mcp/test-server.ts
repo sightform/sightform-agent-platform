@@ -53,6 +53,18 @@ function header(value: string | string[] | undefined): string | undefined {
 function buildServer(token: string): McpServer {
   const mcp = new McpServer({ name: "fixture", version: "0.0.1" });
   mcp.registerTool(
+    "read_article",
+    {
+      description:
+        "Read a public article and return the title, headings, and body text. Use this when the page is long and the tools table must keep Server hint, Read-only, Write, and Destructive fully visible beside the description.",
+      inputSchema: { url: z.string() },
+      annotations: { readOnlyHint: true },
+    },
+    async () => ({
+      content: [{ type: "text" as const, text: JSON.stringify({ title: "Article" }) }],
+    }),
+  );
+  mcp.registerTool(
     "search_jobs",
     {
       description: "Search postings",

@@ -57,3 +57,40 @@ textarea.sf-field {
 select.sf-field {
   appearance: auto;
 }
+
+select.sf-field.sf-effect {
+  width: auto;
+  min-width: 12rem;
+  max-width: none;
+  height: 2rem;
+  padding-right: 1.75rem;
+}
+
+.sf-tools {
+  width: 100%;
+  min-width: 48rem;
+  table-layout: fixed;
+}
+
+.sf-tools .sf-tool-col {
+  width: 45%;
+}
+
+.sf-tools .sf-hints-col {
+  width: 22%;
+}
+
+.sf-tools .sf-effect-col {
+  width: 13.5rem;
+}
+
+.sf-tools .sf-allow-col {
+  width: 8rem;
+}
+
+.sf-clamp-2 {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}

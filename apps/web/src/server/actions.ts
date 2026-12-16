@@ -404,7 +404,7 @@ export async function addConnectorAction(formData: FormData): Promise<void> {
     statusMessage: gmail || authType === "oauth" ? needsSignInMessage(name) : "Not synced yet",
   });
   if (!gmail && authType !== "oauth") await syncAndSave(connector.id);
-  redirect("/connectors");
+  redirect(`/connectors?added=${encodeURIComponent(id)}`);
 }
 
 export async function disconnectConnectorAction(formData: FormData): Promise<void> {

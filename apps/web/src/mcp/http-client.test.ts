@@ -32,7 +32,7 @@ describe("streamable HTTP MCP", () => {
     const synced = await syncStreamableHttp(fixture.url, token);
     expect(synced.error).toBeUndefined();
     const names = synced.tools?.map((tool) => tool.name).sort();
-    expect(names).toEqual(["charge_card", "hang", "private_note", "search_jobs"]);
+    expect(names).toEqual(["charge_card", "hang", "private_note", "read_article", "search_jobs"]);
     expect(synced.tools?.find((tool) => tool.name === "search_jobs")).toMatchObject({ readOnlyHint: true, untrusted: true });
     expect(synced.tools?.every((tool) => tool.untrusted === true)).toBe(true);
     expect(synced.tools?.find((tool) => tool.name === "charge_card")?.destructiveHint).toBe(true);

@@ -393,6 +393,7 @@ test("an oauth connector signs in against a local authorization server", async (
     await expect(card.getByText("Needs sign-in", { exact: true })).toBeVisible();
     await card.getByRole("link", { name: "Sign in" }).click();
     await expect(card.getByText("Connected", { exact: true })).toBeVisible({ timeout: 20_000 });
+    await card.getByRole("button", { name: /OAuth wiki/ }).click();
     await expect(card.getByText("read_wiki_contents")).toBeVisible();
     await card.getByRole("button", { name: "Disconnect" }).click();
     await expect(card.getByText("Needs sign-in", { exact: true })).toBeVisible();
@@ -409,10 +410,11 @@ test("a Gmail connector saves an approved draft and does not send", async ({ pag
     await page.getByLabel("Name").fill("Gmail");
     await page.getByLabel("Auth", { exact: true }).selectOption("gmail");
     await page.getByRole("button", { name: "Add connector" }).click();
-    const card = page.locator("li").filter({ hasText: "Gmail drafts" });
+    const card = page.locator("li").filter({ hasText: "Gmail" });
     await expect(card.getByText("Needs sign-in", { exact: true })).toBeVisible();
     await card.getByRole("link", { name: "Sign in" }).click();
     await expect(card.getByText("Connected", { exact: true })).toBeVisible({ timeout: 20_000 });
+    await card.getByRole("button", { name: /Gmail/ }).click();
     await expect(card.getByText("ada@example.com")).toBeVisible();
     await expect(card.getByText("create_draft")).toBeVisible();
     await page.getByRole("link", { name: "Agents", exact: true }).click();
@@ -428,6 +430,39 @@ test("a Gmail connector saves an approved draft and does not send", async ({ pag
     await expect(page.getByText("Body: Hello from Sightform")).toBeVisible();
     await page.getByRole("button", { name: "Approve" }).click();
     await expect(page.getByText("draft-e2e-1")).toBeVisible({ timeout: 20_000 });
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("connectors stay collapsed until opened and the effect select stays readable", async ({ page }) => {
+  const fixture = await startMcpFixture("e2e-mcp-token-not-real");
+  try {
+    await signIn(page);
+    await page.evaluate(() => sessionStorage.removeItem("sf-connector-panels"));
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.getByRole("link", { name: "Connectors", exact: true }).click();
+    await page.getByLabel("Name").fill("Anahana length");
+    await page.getByLabel("URL").fill(fixture.url);
+    await page.getByLabel("Auth env var").fill("MCP_E2E_TOKEN");
+    await page.getByRole("button", { name: "Add connector" }).click();
+    await expect(page.getByText("read_article")).toBeVisible({ timeout: 20_000 });
+    await page.goto("/connectors");
+    const card = page.locator("li").filter({ hasText: "Anahana length" });
+    const toggle = card.getByRole("button", { name: /Anahana length/ });
+    await expect(toggle).toHaveAttribute("aria-expanded", "false");
+    await expect(card.getByText("read_article")).toHaveCount(0);
+    await page.screenshot({ path: `${artifactsDir}/connectors-collapsed-1280.png`, fullPage: true });
+    await toggle.click();
+    await expect(toggle).toHaveAttribute("aria-expanded", "true");
+    await expect(card.getByText("read_article")).toBeVisible();
+    const select = card.getByLabel("read_article effect");
+    await expect(select).toBeVisible();
+    const fit = await select.evaluate((element) => element.scrollWidth <= element.clientWidth);
+    expect(fit).toBe(true);
+    const label = await select.evaluate((element) => (element as HTMLSelectElement).selectedOptions[0]?.text ?? "");
+    expect(label).toBe("Server hint");
+    await page.screenshot({ path: `${artifactsDir}/connectors-expanded-1280.png`, fullPage: true });
   } finally {
     await fixture.close();
   }
