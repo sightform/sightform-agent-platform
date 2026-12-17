@@ -5,6 +5,7 @@ dist
 *.tsbuildinfo
 .env
 .env.local
+install/.env.install
 playwright-report
 test-results
 blob-report

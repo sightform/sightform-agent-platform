@@ -1,0 +1,12 @@
+# Build the web image from this repo instead of pulling GHCR.
+# Use until Slice 2 publishes ghcr.io/sightform/sightform-agent-platform.
+# The image name stays the pinned tag from compose.install.yml.
+#
+#   docker compose --env-file install/.env.install \
+#     -f install/compose.install.yml -f install/compose.install.build.yml up -d --build
+
+services:
+  web:
+    build:
+      context: ..
+      dockerfile: Dockerfile

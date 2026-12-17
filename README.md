@@ -60,6 +60,31 @@ Then set `OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4318` on the web ser
 
 Verified with Docker Compose on macOS arm64. It came up clean, and runs completed through Inngest on Postgres. This checkout's build machine does not have Docker, so the checks below use PGlite and `RUN_ENGINE=inline` unless you point Playwright at a running stack.
 
+## Client install
+
+`install/compose.install.yml` is the production stack. Copy `install/.env.install.example` to `install/.env.install` and replace every empty secret. The web image is `ghcr.io/sightform/sightform-agent-platform:${SIGHTFORM_VERSION}` with a pinned tag. The only published port is `${SIGHTFORM_BIND_ADDR:-0.0.0.0}:${SIGHTFORM_WEB_PORT:-3000}`. Postgres, Redis, Inngest, and SearXNG are on the Compose network and have no host ports. `docker compose config` fails while a required secret is missing.
+
+```bash
+docker compose --env-file install/.env.install -f install/compose.install.yml up -d
+```
+
+Open `http://<host>:3000` from a workstation browser. The web container sets `SIGHTFORM_SETUP_MODE=1`, so boot does not create `owner@sightform.local` and does not seed Job scout, Resume tailor, or Outreach drafter.
+
+Before that image is published, build from this repo:
+
+```bash
+docker compose --env-file install/.env.install \
+  -f install/compose.install.yml -f install/compose.install.build.yml up -d --build
+```
+
+On a cloud VM, set `SIGHTFORM_DOMAIN` and `COOKIE_SECURE=1`, then start the optional proxy. `install/Caddyfile` sends that hostname to `web:3000`.
+
+```bash
+docker compose --env-file install/.env.install -f install/compose.install.yml --profile caddy up -d
+```
+
+`docker-compose.yml` stays the local dev stack. It still signs in as `owner@sightform.local` / `owner-dev-password` and still seeds the three showcase agents.
+
 ## Checks
 
 From the repo root:
@@ -89,8 +114,9 @@ The audit script is the one shipped with the UI kit. It needs the app running an
 | `DATABASE_URL` | `pglite:.data/sightform` | Store. `postgres://…` or `postgresql://…` uses Postgres. `pglite:<dir>` uses embedded Postgres. |
 | `AUTH_SECRET` | dev fallback outside production | Signs the session cookie. Required in production, 16+ characters. |
 | `COOKIE_SECURE` | off | Set to `1` behind HTTPS so the cookie is `Secure`. |
-| `SEED_OWNER_EMAIL` | `owner@sightform.local` | Owner created on first boot if missing. |
-| `SEED_OWNER_PASSWORD` | `owner-dev-password` | That owner's password. Change it. |
+| `SEED_OWNER_EMAIL` | `owner@sightform.local` | Owner created on first boot if missing. Skipped when `SIGHTFORM_SETUP_MODE=1`. |
+| `SEED_OWNER_PASSWORD` | `owner-dev-password` | That owner's password in dev. Not used when `SIGHTFORM_SETUP_MODE=1`. |
+| `SIGHTFORM_SETUP_MODE` | unset | `1` is a client install. Boot does not create `owner@sightform.local` and does not seed showcase agents. Dev Compose and Playwright leave it unset. |
 | `SEED_ORG_NAME` | `Sightform` | The single org row. |
 | `SEED_DAILY_CAP_USD` | `25` | Enforced. A new run is refused once today's spend reaches it. |
 | `SEED_DEFAULT_RUN_CAP_USD` | `1` | Default per-run cap for a new agent. Enforced. |
@@ -243,7 +269,7 @@ VAULT_TOKEN=replace-me
 
 `AUTH_PROVIDER` is `local` or `oidc`. `MODEL_PROVIDER` is `llamacpp`, `mock`, `openai-compat`, `azure`, or `gemini`. `SECRET_STORE` is `env` or `vault`. OIDC matches the email to a user already in the Store and keeps that role. A new email is stored as viewer.
 
-`SEED_JOB_HUNT=1` adds three agents on boot if they are missing: Job scout (daily 07:00 America/Chicago, on the Web connector), Resume tailor, and Outreach drafter. Resume tailor and Outreach drafter use the mock connector until a Gmail connector is connected, which rebinds Outreach drafter onto `create_draft` when its grant is still the original mock send. Job scout moves from the mock `lookup_note` grant onto `web_search` and `web_fetch` the same way. Compose sets this. Set it to anything else to skip them.
+`SEED_JOB_HUNT=1` adds three agents on boot if they are missing: Job scout (daily 07:00 America/Chicago, on the Web connector), Resume tailor, and Outreach drafter. Resume tailor and Outreach drafter use the mock connector until a Gmail connector is connected, which rebinds Outreach drafter onto `create_draft` when its grant is still the original mock send. Job scout moves from the mock `lookup_note` grant onto `web_search` and `web_fetch` the same way. The dev Compose file sets this. Set it to anything else to skip them. `SIGHTFORM_SETUP_MODE=1` skips the dev owner and these agents even when `SEED_JOB_HUNT=1`. The install Compose file sets setup mode.
 
 Runs go through **RunEngine** (`engine.ts`). `inngest` sends `agent/run.requested`. The function is served at `/api/inngest`. When a tool needs approval, that function calls `step.waitForEvent` on `approval/decided`. A timeout or a rejection denies the run. Approving sends the event and the same function resumes. It does not enqueue a second run. `inline` (tests, and Playwright unless you point it at Compose) waits on the approval row in-process for the same timeout, then continues or denies. `APPROVAL_TIMEOUT_MS` overrides the 24-hour policy. Compose leaves it unset, so a real stack waits 24 hours. The Playwright server sets `20000` so the timeout spec can finish. Set that same value on the Compose web service only when you point `E2E_BASE_URL` at it and want the timeout spec to complete.
 
@@ -257,4 +283,4 @@ OIDC and cloud secret managers are later. Schedules use a five-field cron and fi
 
 ## Guessed defaults
 
-Seed owner `owner@sightform.local` / `owner-dev-password`. Org daily cap $25, default run cap $1, trace retention 14 days, max 8 steps. Ports 3000 (web), 5432 (Postgres), 6379 (Redis), 8288 and 8289 (Inngest), 4318 (OTLP). Default model provider `llamacpp`. Default llama.cpp base `http://host.docker.internal:8090/v1` (port 8090 from TheHoff10/llama-cpp-unraid; stock llama-server is 8080). Placeholder model id `local` when `LLAMACPP_MODEL` is empty. Local llama.cpp price is $0. Mock model id `mock-small`. OpenAI-compatible default id `gpt-4o-mini`. Gemini ids `gemini-2.5-flash` and `gemini-2.5-pro`. Prices in `src/seams/model.ts` are hand-set planning numbers. Mock prices are synthetic so a demo run shows a cost. Inngest image `inngest/inngest:v1.56.0`. Signing key default is 64 `b` characters. Event key default is 64 `a` characters. `MOCK_CONNECTOR_SECRET` default `mock-secret-not-real`. Approval wait defaults to 24 hours. Compose does not set `APPROVAL_TIMEOUT_MS`. The embedded Playwright server uses 20000 milliseconds and `MODEL_PROVIDER=mock`. Dev Inngest is on host ports 8298 and 8299. `WEBHOOK_SIGNING_SECRET` default `webhook-secret-not-real`. None of these are production secrets.
+Seed owner `owner@sightform.local` / `owner-dev-password` when `SIGHTFORM_SETUP_MODE` is unset. A client install sets `SIGHTFORM_SETUP_MODE=1` and does not create that user or the showcase agents. Org daily cap $25, default run cap $1, trace retention 14 days, max 8 steps. Ports 3000 (web), 5432 (Postgres), 6379 (Redis), 8288 and 8289 (Inngest), 4318 (OTLP). Default model provider `llamacpp`. Default llama.cpp base `http://host.docker.internal:8090/v1` (port 8090 from TheHoff10/llama-cpp-unraid; stock llama-server is 8080). Placeholder model id `local` when `LLAMACPP_MODEL` is empty. Local llama.cpp price is $0. Mock model id `mock-small`. OpenAI-compatible default id `gpt-4o-mini`. Gemini ids `gemini-2.5-flash` and `gemini-2.5-pro`. Prices in `src/seams/model.ts` are hand-set planning numbers. Mock prices are synthetic so a demo run shows a cost. Inngest image `inngest/inngest:v1.56.0`. Signing key default is 64 `b` characters. Event key default is 64 `a` characters. `MOCK_CONNECTOR_SECRET` default `mock-secret-not-real`. Approval wait defaults to 24 hours. Compose does not set `APPROVAL_TIMEOUT_MS`. The embedded Playwright server uses 20000 milliseconds and `MODEL_PROVIDER=mock`. Dev Inngest is on host ports 8298 and 8299. `WEBHOOK_SIGNING_SECRET` default `webhook-secret-not-real`. None of these are production secrets.
