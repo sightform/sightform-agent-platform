@@ -1,7 +1,0 @@
-# HTTPS reverse proxy for a cloud VM. The compose profile "caddy" loads this file.
-# Set SIGHTFORM_DOMAIN to a public DNS name that reaches this host. Caddy
-# obtains a certificate for that name. The site proxies to the web service
-# on the Compose network. Set COOKIE_SECURE=1 when browsers use this HTTPS origin.
-{$SIGHTFORM_DOMAIN:localhost} {
-	reverse_proxy web:3000
-}

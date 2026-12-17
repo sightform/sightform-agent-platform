@@ -62,25 +62,26 @@ Verified with Docker Compose on macOS arm64. It came up clean, and runs complete
 
 ## Client install
 
-`install/compose.install.yml` is the production stack. Copy `install/.env.install.example` to `install/.env.install` and replace every empty secret. The web image is `ghcr.io/sightform/sightform-agent-platform:${SIGHTFORM_VERSION}` with a pinned tag. The only published port is `${SIGHTFORM_BIND_ADDR:-0.0.0.0}:${SIGHTFORM_WEB_PORT:-3000}`. Postgres, Redis, Inngest, and SearXNG are on the Compose network and have no host ports. `docker compose config` fails while a required secret is missing.
+`install/compose.install.yml` is the whole production stack. Copy that one file into an empty directory. It does not mount anything from the host. A one-shot `bootstrap` container writes the Postgres init script, SearXNG settings, and Caddyfile into named volumes, and on first boot generates `POSTGRES_PASSWORD`, `AUTH_SECRET`, the two Inngest keys, `SEARXNG_SECRET`, `WEBHOOK_SIGNING_SECRET`, and `MOCK_CONNECTOR_SECRET` into the `sightform_secrets` volume. Later boots reuse those files and do not overwrite them. The image tag defaults to `0.2.0` (`SIGHTFORM_VERSION`), never `latest`.
 
 ```bash
-docker compose --env-file install/.env.install -f install/compose.install.yml up -d
+docker compose -f compose.install.yml up -d
 ```
 
-Open `http://<host>:3000` from a workstation browser. The web container sets `SIGHTFORM_SETUP_MODE=1`, so boot does not create `owner@sightform.local` and does not seed Job scout, Resume tailor, or Outreach drafter.
+The only published port is `${SIGHTFORM_BIND_ADDR:-0.0.0.0}:${SIGHTFORM_WEB_PORT:-3000}`. Postgres, Redis, Inngest, and SearXNG are on the Compose network. Open `http://<lan-or-tailscale-ip>:3000` from a workstation browser. Leave `APP_URL` unset; local login uses the host you opened. The web container sets `SIGHTFORM_SETUP_MODE=1`, so boot does not create `owner@sightform.local` and does not seed Job scout, Resume tailor, or Outreach drafter.
+
+`install/.env.install.example` lists optional overrides. When a variable is set, the services use it. When it is unset, they use the value stored on first boot. That volume is not rewritten. Do not change `POSTGRES_PASSWORD` after the database has been created.
 
 Before that image is published, build from this repo:
 
 ```bash
-docker compose --env-file install/.env.install \
-  -f install/compose.install.yml -f install/compose.install.build.yml up -d --build
+docker compose -f install/compose.install.yml -f install/compose.install.build.yml up -d --build
 ```
 
-On a cloud VM, set `SIGHTFORM_DOMAIN` and `COOKIE_SECURE=1`, then start the optional proxy. `install/Caddyfile` sends that hostname to `web:3000`.
+On a cloud VM, set `SIGHTFORM_DOMAIN` and `COOKIE_SECURE=1`, then start the optional proxy. The Caddyfile is written by bootstrap and sends that hostname to `web:3000`.
 
 ```bash
-docker compose --env-file install/.env.install -f install/compose.install.yml --profile caddy up -d
+docker compose -f install/compose.install.yml --profile caddy up -d
 ```
 
 `docker-compose.yml` stays the local dev stack. It still signs in as `owner@sightform.local` / `owner-dev-password` and still seeds the three showcase agents.
