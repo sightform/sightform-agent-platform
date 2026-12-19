@@ -34,7 +34,26 @@ function num(name: string, fallback: number): number {
   return value;
 }
 
-/** Insert the single org row and the owner the first time the database is empty. */
+/** Dev login. Client installs must never create this user. */
+export const DEV_OWNER_EMAIL = "owner@sightform.local";
+const DEV_OWNER_PASSWORD = "owner-dev-password";
+
+/**
+ * Client installs set SIGHTFORM_SETUP_MODE=1.
+ * The only enabled value is 1. Dev Compose and Playwright leave it unset.
+ */
+export function isSetupMode(): boolean {
+  return process.env.SIGHTFORM_SETUP_MODE?.trim() === "1";
+}
+
+/**
+ * Insert the org row, the mock connector, and the web connector.
+ * Dev boots also insert the owner (and an optional viewer) when that email is
+ * missing, and showcase agents when SEED_JOB_HUNT=1. A missing dev owner is
+ * created again on the next dev boot.
+ * Setup mode never creates or recreates users, including owner@sightform.local,
+ * and never seeds showcase agents.
+ */
 export async function seed(store: Store): Promise<void> {
   if (!(await store.org.get())) {
     await store.org.save({
@@ -45,16 +64,17 @@ export async function seed(store: Store): Promise<void> {
       paused: false,
     });
   }
-  const email = process.env.SEED_OWNER_EMAIL || "owner@sightform.local";
   if (!(await store.connectors.get(MOCK_CONNECTOR.id))) {
     await store.connectors.save({ ...MOCK_CONNECTOR, lastSyncAt: new Date() });
   }
   await ensureWebConnector(store);
+  if (isSetupMode()) return;
+  const email = process.env.SEED_OWNER_EMAIL || DEV_OWNER_EMAIL;
   if (!(await store.users.findByEmail(email))) {
     await store.users.create({
       email,
       role: "owner",
-      password: process.env.SEED_OWNER_PASSWORD || "owner-dev-password",
+      password: process.env.SEED_OWNER_PASSWORD || DEV_OWNER_PASSWORD,
     });
   }
   const viewerEmail = process.env.SEED_VIEWER_EMAIL?.trim();

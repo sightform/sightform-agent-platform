@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { createMemoryStore } from "@/db/memory-store";
 import { GMAIL_TOOLS } from "@/gmail/gmail";
-import { JOB_SCOUT_GRANTS, JOB_SCOUT_INSTRUCTIONS, PREVIOUS_JOB_SCOUT_INSTRUCTIONS, PREVIOUS_WEB_SCOUT_GRANTS, PREVIOUS_WEB_SCOUT_INSTRUCTIONS, seedJobHunt, stillMockFallback } from "./seed";
+import { DEV_OWNER_EMAIL, JOB_SCOUT_GRANTS, JOB_SCOUT_INSTRUCTIONS, PREVIOUS_JOB_SCOUT_INSTRUCTIONS, PREVIOUS_WEB_SCOUT_GRANTS, PREVIOUS_WEB_SCOUT_INSTRUCTIONS, seed, seedJobHunt, stillMockFallback } from "./seed";
 
 describe("job-hunt seed", () => {
   it("creates the three showcase agents once", async () => {
@@ -178,6 +178,136 @@ describe("job-hunt seed", () => {
     expect(moved?.tools.find((tool) => tool.tool === "web_fetch")?.maxCalls).toBe(3);
     expect(moved?.instructions).toMatch(/api.ashbyhq.com/);
     expect((await priorStore.agents.list()).filter((agent) => agent.name === "Job scout")).toHaveLength(1);
+  });
+});
+
+const SEED_ENV_KEYS = [
+  "SIGHTFORM_SETUP_MODE",
+  "SEED_OWNER_EMAIL",
+  "SEED_OWNER_PASSWORD",
+  "SEED_VIEWER_EMAIL",
+  "SEED_VIEWER_PASSWORD",
+  "SEED_JOB_HUNT",
+  "SEED_ORG_NAME",
+] as const;
+
+const SHOWCASE_AGENTS = ["Job scout", "Outreach drafter", "Resume tailor"];
+
+async function withSeedEnv(values: Partial<Record<(typeof SEED_ENV_KEYS)[number], string>>, body: () => Promise<void>) {
+  const previous = SEED_ENV_KEYS.map((key) => [key, process.env[key]] as const);
+  for (const key of SEED_ENV_KEYS) delete process.env[key];
+  for (const [key, value] of Object.entries(values)) {
+    if (value !== undefined) process.env[key] = value;
+  }
+  try {
+    await body();
+  } finally {
+    for (const [key, value] of previous) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+}
+
+describe("setup mode seed", () => {
+  it("leaves users without the dev owner and does not seed showcase agents", async () => {
+    await withSeedEnv(
+      {
+        SIGHTFORM_SETUP_MODE: "1",
+        SEED_OWNER_EMAIL: DEV_OWNER_EMAIL,
+        SEED_OWNER_PASSWORD: "owner-dev-password",
+        SEED_VIEWER_EMAIL: "viewer@sightform.local",
+        SEED_VIEWER_PASSWORD: "viewer-dev-password",
+        SEED_JOB_HUNT: "1",
+      },
+      async () => {
+        const store = createMemoryStore();
+        await seed(store);
+        await seed(store);
+        expect(await store.users.list()).toEqual([]);
+        expect(await store.users.findByEmail(DEV_OWNER_EMAIL)).toBeNull();
+        expect(await store.users.verifyPassword(DEV_OWNER_EMAIL, "owner-dev-password")).toBeNull();
+        expect((await store.agents.list()).map((agent) => agent.name)).toEqual([]);
+        expect((await store.org.get())?.name).toBe("Sightform");
+        expect((await store.connectors.get("mock"))?.url).toBe("mock://local");
+        expect((await store.connectors.get("web"))?.kind).toBe("web");
+      },
+    );
+  });
+
+  it("does not recreate the dev owner after that user is removed", async () => {
+    await withSeedEnv(
+      {
+        SIGHTFORM_SETUP_MODE: "1",
+        SEED_OWNER_EMAIL: DEV_OWNER_EMAIL,
+        SEED_OWNER_PASSWORD: "owner-dev-password",
+        SEED_JOB_HUNT: "1",
+      },
+      async () => {
+        const store = createMemoryStore();
+        const owner = await store.users.create({ email: DEV_OWNER_EMAIL, role: "owner", password: "owner-dev-password" });
+        expect(await store.users.remove(owner.id)).toBe(true);
+        await seed(store);
+        expect(await store.users.findByEmail(DEV_OWNER_EMAIL)).toBeNull();
+        expect(await store.users.list()).toEqual([]);
+        expect((await store.agents.list()).map((agent) => agent.name)).toEqual([]);
+      },
+    );
+  });
+
+  it("does not rewrite showcase agents that are already stored", async () => {
+    await withSeedEnv({ SIGHTFORM_SETUP_MODE: "1", SEED_JOB_HUNT: "1" }, async () => {
+      const store = createMemoryStore();
+      await store.agents.create({
+        name: "Job scout",
+        instructions: "Owner wording.",
+        model: { provider: "mock", model: "mock-small" },
+        tools: [{ connectorId: "mock", tool: "lookup_note" }],
+        triggers: [{ kind: "manual" }],
+        limits: { maxSteps: 4, maxUsdPerRun: 1, maxUsdPerDay: 25 },
+        status: "active",
+      });
+      await seed(store);
+      const agents = await store.agents.list();
+      expect(agents.map((agent) => agent.name)).toEqual(["Job scout"]);
+      expect(agents[0]?.instructions).toBe("Owner wording.");
+    });
+  });
+
+  it("dev mode still creates the owner and showcase agents", async () => {
+    await withSeedEnv(
+      {
+        SEED_OWNER_EMAIL: DEV_OWNER_EMAIL,
+        SEED_OWNER_PASSWORD: "owner-dev-password",
+        SEED_VIEWER_EMAIL: "viewer@sightform.local",
+        SEED_VIEWER_PASSWORD: "viewer-dev-password",
+        SEED_JOB_HUNT: "1",
+      },
+      async () => {
+        const store = createMemoryStore();
+        await seed(store);
+        await seed(store);
+        const emails = (await store.users.list()).map((user) => user.email).sort();
+        expect(emails).toEqual([DEV_OWNER_EMAIL, "viewer@sightform.local"]);
+        expect(await store.users.verifyPassword(DEV_OWNER_EMAIL, "owner-dev-password")).toMatchObject({ email: DEV_OWNER_EMAIL, role: "owner" });
+        expect((await store.agents.list()).map((agent) => agent.name).sort()).toEqual(SHOWCASE_AGENTS);
+      },
+    );
+  });
+
+  it("dev mode recreates a missing owner and skips showcase agents unless SEED_JOB_HUNT=1", async () => {
+    await withSeedEnv({}, async () => {
+      const store = createMemoryStore();
+      await seed(store);
+      const owner = await store.users.findByEmail(DEV_OWNER_EMAIL);
+      expect(owner?.role).toBe("owner");
+      expect(await store.users.verifyPassword(DEV_OWNER_EMAIL, "owner-dev-password")).not.toBeNull();
+      expect(await store.agents.list()).toEqual([]);
+      expect(await store.users.remove(owner!.id)).toBe(true);
+      await seed(store);
+      expect((await store.users.list()).map((user) => user.email)).toEqual([DEV_OWNER_EMAIL]);
+      expect(await store.users.verifyPassword(DEV_OWNER_EMAIL, "owner-dev-password")).not.toBeNull();
+    });
   });
 });
 

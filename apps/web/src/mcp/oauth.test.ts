@@ -8,7 +8,7 @@ import { createEnvSecretStore } from "@/seams/secrets";
 import type { ModelProvider } from "@/seams/model";
 import { executeAgentRun } from "@/runtime/execute";
 import { startOAuthFixture } from "./oauth-fixture";
-import { completeSignIn, connectorBearer, createPkce, needsSignInMessage, prepareSignIn, tokenSecretKey } from "./oauth";
+import { completeSignIn, connectorBearer, createPkce, needsSignInMessage, prepareSignIn, requestOrigin, tokenSecretKey } from "./oauth";
 
 describe("MCP OAuth", () => {
   it("discovers metadata, registers a client, checks PKCE, and exchanges a code", async () => {
@@ -114,6 +114,24 @@ describe("MCP OAuth", () => {
     const finished = await executeAgentRun(run.id, { store, models: callingModel(), wait: "return", secrets: createEnvSecretStore({}) });
     expect(finished?.status).toBe("failed");
     expect(finished?.error).toBe(needsSignInMessage("Wiki"));
+  });
+});
+
+describe("request origin", () => {
+  it("uses the browser host when APP_ORIGIN is unset or empty", () => {
+    const previous = process.env.APP_ORIGIN;
+    const request = new Request("http://localhost:3000/login", { headers: { host: "192.168.1.42:3000" } });
+    try {
+      delete process.env.APP_ORIGIN;
+      expect(requestOrigin(request)).toBe("http://192.168.1.42:3000");
+      process.env.APP_ORIGIN = "";
+      expect(requestOrigin(request)).toBe("http://192.168.1.42:3000");
+      process.env.APP_ORIGIN = "https://agents.example.com";
+      expect(requestOrigin(request)).toBe("https://agents.example.com");
+    } finally {
+      if (previous === undefined) delete process.env.APP_ORIGIN;
+      else process.env.APP_ORIGIN = previous;
+    }
   });
 });
 

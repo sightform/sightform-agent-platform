@@ -1,0 +1,444 @@
+# Client install, one file. Copy this file anywhere and run:
+#   docker compose -f compose.install.yml up -d
+# No .env and no other files. Rename it to compose.yml to drop the -f.
+#
+# The bootstrap service writes SearXNG settings, the Postgres init script, and
+# the Caddyfile into named volumes, and generates the seven secrets the first
+# time the sightform_secrets volume is empty. Later boots keep those secrets.
+# Shell dollars below are written as $$ because Compose interpolates $.
+#
+# Only web publishes a host port. Open http://<lan-or-tailscale-ip>:3000 .
+# APP_URL is optional; local login follows the browser host.
+# SIGHTFORM_SETUP_MODE=1, so the dev owner and showcase agents are not seeded.
+# Optional overrides: install/.env.install.example. Never set SIGHTFORM_VERSION=latest.
+
+name: sightform-install
+
+services:
+  bootstrap:
+    image: alpine:3.21
+    restart: "no"
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}
+      AUTH_SECRET: ${AUTH_SECRET:-}
+      INNGEST_EVENT_KEY: ${INNGEST_EVENT_KEY:-}
+      INNGEST_SIGNING_KEY: ${INNGEST_SIGNING_KEY:-}
+      SEARXNG_SECRET: ${SEARXNG_SECRET:-}
+      WEBHOOK_SIGNING_SECRET: ${WEBHOOK_SIGNING_SECRET:-}
+      MOCK_CONNECTOR_SECRET: ${MOCK_CONNECTOR_SECRET:-}
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -eu
+        umask 022
+        SECRETS_DIR="$${SIGHTFORM_SECRETS_DIR:-/secrets}"
+        INIT_DIR="$${SIGHTFORM_INIT_DIR:-/init}"
+        SEARXNG_DIR="$${SIGHTFORM_SEARXNG_DIR:-/searxng}"
+        CADDY_DIR="$${SIGHTFORM_CADDY_DIR:-/caddy}"
+        mkdir -p "$$SECRETS_DIR" "$$INIT_DIR" "$$SEARXNG_DIR" "$$CADDY_DIR"
+        write_secret() {
+          _name="$$1"
+          _cur="$${2:-}"
+          _dest="$$SECRETS_DIR/$$_name"
+          if [ -s "$$_dest" ]; then
+            return 0
+          fi
+          _tmp="$$_dest.tmp"
+          if [ -n "$$_cur" ]; then
+            printf '%s' "$$_cur" | tr -d '\n\r' > "$$_tmp"
+          else
+            od -An -N32 -tx1 /dev/urandom | tr -d ' \t\n' > "$$_tmp"
+          fi
+          mv "$$_tmp" "$$_dest"
+        }
+        write_secret POSTGRES_PASSWORD "$${POSTGRES_PASSWORD:-}"
+        write_secret AUTH_SECRET "$${AUTH_SECRET:-}"
+        write_secret INNGEST_EVENT_KEY "$${INNGEST_EVENT_KEY:-}"
+        write_secret INNGEST_SIGNING_KEY "$${INNGEST_SIGNING_KEY:-}"
+        write_secret SEARXNG_SECRET "$${SEARXNG_SECRET:-}"
+        write_secret WEBHOOK_SIGNING_SECRET "$${WEBHOOK_SIGNING_SECRET:-}"
+        write_secret MOCK_CONNECTOR_SECRET "$${MOCK_CONNECTOR_SECRET:-}"
+        cat > "$$INIT_DIR/02-inngest.sql" <<'EOF'
+        CREATE DATABASE inngest;
+        EOF
+        cat > "$$SEARXNG_DIR/settings.yml" <<'EOF'
+        # Internal SearXNG. SEARXNG_SECRET overwrites secret_key at process start.
+        # The value below is the upstream placeholder, not a deployed secret.
+        #
+        # keep_only drops every other default engine. Each engine below also sets
+        # disabled: false and inactive: false, because several of these are off or
+        # not loaded in the image defaults. Wikipedia and Wikidata only join the
+        # result list when display_type includes "list".
+        use_default_settings:
+          engines:
+            keep_only:
+              - google
+              - bing
+              - duckduckgo
+              - brave
+              - startpage
+              - mojeek
+              - wikipedia
+              - wikidata
+              - qwant
+              - yahoo
+
+        general:
+          instance_name: "Sightform"
+          debug: false
+
+        search:
+          safe_search: 0
+          autocomplete: ""
+          formats:
+            - html
+            - json
+
+        server:
+          secret_key: "ultrasecretkey"
+          limiter: false
+          image_proxy: false
+          public_instance: false
+
+        engines:
+          - name: google
+            disabled: false
+            inactive: false
+            timeout: 3.0
+          - name: bing
+            disabled: false
+            inactive: false
+            timeout: 3.0
+          - name: duckduckgo
+            disabled: false
+            inactive: false
+            timeout: 3.0
+          - name: brave
+            disabled: false
+            inactive: false
+            timeout: 3.0
+          - name: startpage
+            disabled: false
+            inactive: false
+            timeout: 3.0
+          - name: mojeek
+            disabled: false
+            inactive: false
+            timeout: 3.0
+          - name: wikipedia
+            disabled: false
+            inactive: false
+            timeout: 4.0
+            display_type: ["infobox", "list"]
+          - name: wikidata
+            disabled: false
+            inactive: false
+            timeout: 4.0
+            display_type: ["infobox", "list"]
+          - name: qwant
+            disabled: false
+            inactive: false
+            timeout: 3.0
+          - name: yahoo
+            disabled: false
+            inactive: false
+            timeout: 3.0
+        EOF
+        cat > "$$SEARXNG_DIR/limiter.toml" <<'EOF'
+        # Internal Compose network only. No public reverse proxy.
+        # Private ranges are trusted and passed so botdetection does not demand a
+        # public client address. The web client also sends X-Real-IP and
+        # X-Forwarded-For; without those headers this image logs an error.
+
+        [botdetection]
+        ipv4_prefix = 32
+        ipv6_prefix = 48
+
+        trusted_proxies = [
+          '127.0.0.0/8',
+          '::1',
+          '10.0.0.0/8',
+          '172.16.0.0/12',
+          '192.168.0.0/16',
+          'fd00::/8',
+        ]
+
+        [botdetection.ip_limit]
+        filter_link_local = false
+        link_token = false
+
+        [botdetection.ip_lists]
+        pass_ip = [
+          '127.0.0.0/8',
+          '::1',
+          '10.0.0.0/8',
+          '172.16.0.0/12',
+          '192.168.0.0/16',
+          'fd00::/8',
+        ]
+        pass_searxng_org = false
+        EOF
+        cat > "$$CADDY_DIR/Caddyfile" <<'EOF'
+        {$$SIGHTFORM_DOMAIN:localhost} {
+        	reverse_proxy web:3000
+        }
+        EOF
+        chown 977:977 "$$SEARXNG_DIR" "$$SEARXNG_DIR/settings.yml" "$$SEARXNG_DIR/limiter.toml" 2>/dev/null || true
+    volumes:
+      - sightform_secrets:/secrets
+      - sightform_init:/init
+      - sightform_searxng:/searxng
+      - sightform_caddy:/caddy
+
+  postgres:
+    image: postgres:16
+    restart: unless-stopped
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -eu
+        if [ -z "$${POSTGRES_PASSWORD:-}" ]; then
+          POSTGRES_PASSWORD=$$(tr -d '\n\r' < /secrets/POSTGRES_PASSWORD)
+          export POSTGRES_PASSWORD
+        fi
+        exec docker-entrypoint.sh postgres
+    environment:
+      POSTGRES_USER: sightform
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}
+      POSTGRES_DB: sightform
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - sightform_secrets:/secrets:ro
+      - sightform_init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U sightform -d sightform"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    depends_on:
+      bootstrap:
+        condition: service_completed_successfully
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  inngest:
+    image: inngest/inngest:v1.56.0
+    restart: unless-stopped
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -eu
+        if [ -z "$${INNGEST_POSTGRES_URI:-}" ]; then
+          if [ -z "$${POSTGRES_PASSWORD:-}" ]; then
+            POSTGRES_PASSWORD=$$(tr -d '\n\r' < /secrets/POSTGRES_PASSWORD)
+            export POSTGRES_PASSWORD
+          fi
+          INNGEST_POSTGRES_URI="postgres://sightform:$${POSTGRES_PASSWORD}@postgres:5432/inngest"
+          export INNGEST_POSTGRES_URI
+          unset POSTGRES_PASSWORD
+        fi
+        if [ -z "$${INNGEST_EVENT_KEY:-}" ]; then
+          INNGEST_EVENT_KEY=$$(tr -d '\n\r' < /secrets/INNGEST_EVENT_KEY)
+          export INNGEST_EVENT_KEY
+        fi
+        if [ -z "$${INNGEST_SIGNING_KEY:-}" ]; then
+          INNGEST_SIGNING_KEY=$$(tr -d '\n\r' < /secrets/INNGEST_SIGNING_KEY)
+          export INNGEST_SIGNING_KEY
+        fi
+        exec inngest start -u http://web:3000/api/inngest --poll-interval 10
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}
+      INNGEST_POSTGRES_URI: ${INNGEST_POSTGRES_URI:-}
+      INNGEST_EVENT_KEY: ${INNGEST_EVENT_KEY:-}
+      INNGEST_SIGNING_KEY: ${INNGEST_SIGNING_KEY:-}
+      INNGEST_REDIS_URI: redis://redis:6379
+    volumes:
+      - sightform_secrets:/secrets:ro
+    depends_on:
+      bootstrap:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  searxng:
+    image: searxng/searxng:2026.9.29-4e2c1ea7f
+    restart: unless-stopped
+    mem_limit: 256m
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -eu
+        if [ -z "$${SEARXNG_SECRET:-}" ]; then
+          SEARXNG_SECRET=$$(tr -d '\n\r' < /secrets/SEARXNG_SECRET)
+          export SEARXNG_SECRET
+        fi
+        exec /usr/local/searxng/entrypoint.sh
+    environment:
+      SEARXNG_SECRET: ${SEARXNG_SECRET:-}
+      SEARXNG_BASE_URL: http://searxng:8080/
+      SEARXNG_LIMITER: "false"
+      FORCE_OWNERSHIP: "false"
+    volumes:
+      - sightform_secrets:/secrets:ro
+      - sightform_searxng:/etc/searxng:ro
+      - searxng_data:/var/cache/searxng
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--header=X-Real-IP: 127.0.0.1", "--header=X-Forwarded-For: 127.0.0.1", "--spider", "http://127.0.0.1:8080/healthz"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+    depends_on:
+      bootstrap:
+        condition: service_completed_successfully
+
+  web:
+    image: ghcr.io/sightform/sightform-agent-platform:${SIGHTFORM_VERSION:-0.2.0}
+    restart: unless-stopped
+    ports:
+      - "${SIGHTFORM_BIND_ADDR:-0.0.0.0}:${SIGHTFORM_WEB_PORT:-3000}:3000"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -eu
+        if [ -z "$${DATABASE_URL:-}" ]; then
+          if [ -z "$${POSTGRES_PASSWORD:-}" ]; then
+            POSTGRES_PASSWORD=$$(tr -d '\n\r' < /secrets/POSTGRES_PASSWORD)
+            export POSTGRES_PASSWORD
+          fi
+          DATABASE_URL="postgres://sightform:$${POSTGRES_PASSWORD}@postgres:5432/sightform"
+          export DATABASE_URL
+          unset POSTGRES_PASSWORD
+        fi
+        if [ -z "$${AUTH_SECRET:-}" ]; then
+          AUTH_SECRET=$$(tr -d '\n\r' < /secrets/AUTH_SECRET)
+          export AUTH_SECRET
+        fi
+        if [ -z "$${INNGEST_EVENT_KEY:-}" ]; then
+          INNGEST_EVENT_KEY=$$(tr -d '\n\r' < /secrets/INNGEST_EVENT_KEY)
+          export INNGEST_EVENT_KEY
+        fi
+        if [ -z "$${INNGEST_SIGNING_KEY:-}" ]; then
+          INNGEST_SIGNING_KEY=$$(tr -d '\n\r' < /secrets/INNGEST_SIGNING_KEY)
+          export INNGEST_SIGNING_KEY
+        fi
+        if [ -z "$${WEBHOOK_SIGNING_SECRET:-}" ]; then
+          WEBHOOK_SIGNING_SECRET=$$(tr -d '\n\r' < /secrets/WEBHOOK_SIGNING_SECRET)
+          export WEBHOOK_SIGNING_SECRET
+        fi
+        if [ -z "$${MOCK_CONNECTOR_SECRET:-}" ]; then
+          MOCK_CONNECTOR_SECRET=$$(tr -d '\n\r' < /secrets/MOCK_CONNECTOR_SECRET)
+          export MOCK_CONNECTOR_SECRET
+        fi
+        if [ -z "$${APP_URL:-}" ]; then unset APP_URL; fi
+        if [ -z "$${APP_ORIGIN:-}" ]; then unset APP_ORIGIN; fi
+        exec pnpm start
+    environment:
+      PORT: "3000"
+      HOSTNAME: 0.0.0.0
+      NODE_ENV: production
+      APP_URL: ${APP_URL:-}
+      APP_ORIGIN: ${APP_ORIGIN:-}
+      DATABASE_URL: ${DATABASE_URL:-}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}
+      AUTH_SECRET: ${AUTH_SECRET:-}
+      AUTH_PROVIDER: ${AUTH_PROVIDER:-local}
+      OIDC_ISSUER: ${OIDC_ISSUER:-}
+      OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:-}
+      OIDC_CLIENT_SECRET: ${OIDC_CLIENT_SECRET:-}
+      COOKIE_SECURE: ${COOKIE_SECURE:-0}
+      SIGHTFORM_SETUP_MODE: "1"
+      SEED_ORG_NAME: ${SEED_ORG_NAME:-Sightform}
+      SEED_DAILY_CAP_USD: ${SEED_DAILY_CAP_USD:-25}
+      SEED_DEFAULT_RUN_CAP_USD: ${SEED_DEFAULT_RUN_CAP_USD:-1}
+      SEED_TRACE_RETENTION_DAYS: ${SEED_TRACE_RETENTION_DAYS:-14}
+      SEED_JOB_HUNT: "0"
+      MODEL_PROVIDER: ${MODEL_PROVIDER:-llamacpp}
+      LLAMACPP_BASE_URL: ${LLAMACPP_BASE_URL:-http://host.docker.internal:8090/v1}
+      LLAMACPP_MODEL: ${LLAMACPP_MODEL:-}
+      MODEL_MAX_OUTPUT_TOKENS: ${MODEL_MAX_OUTPUT_TOKENS:-}
+      MODEL_NAME: ${MODEL_NAME:-mock-small}
+      MODEL_BASE_URL: ${MODEL_BASE_URL:-https://api.openai.com/v1}
+      AZURE_OPENAI_BASE_URL: ${AZURE_OPENAI_BASE_URL:-}
+      MODEL_API_KEY: ${MODEL_API_KEY:-}
+      MOCK_CONNECTOR_SECRET: ${MOCK_CONNECTOR_SECRET:-}
+      WEBHOOK_SIGNING_SECRET: ${WEBHOOK_SIGNING_SECRET:-}
+      SECRET_STORE: ${SECRET_STORE:-env}
+      VAULT_ADDR: ${VAULT_ADDR:-}
+      VAULT_TOKEN: ${VAULT_TOKEN:-}
+      GOOGLE_OAUTH_CLIENT_ID: ${GOOGLE_OAUTH_CLIENT_ID:-}
+      GOOGLE_OAUTH_CLIENT_SECRET: ${GOOGLE_OAUTH_CLIENT_SECRET:-}
+      RUN_ENGINE: inngest
+      INNGEST_EVENT_KEY: ${INNGEST_EVENT_KEY:-}
+      INNGEST_SIGNING_KEY: ${INNGEST_SIGNING_KEY:-}
+      INNGEST_DEV: "0"
+      INNGEST_BASE_URL: http://inngest:8288
+      INNGEST_SERVE_HOST: http://web:3000
+      OTEL_SERVICE_NAME: sightform-web
+      OTEL_LOG_SPANS: ${OTEL_LOG_SPANS:-0}
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+      LOG_FORMAT: ${LOG_FORMAT:-json}
+      SEARCH_PROVIDER: searxng
+      SEARXNG_URL: http://searxng:8080
+      TOOL_RESULT_MAX_CHARS: ${TOOL_RESULT_MAX_CHARS:-24000}
+      ATS_FETCH_MAX_BYTES: ${ATS_FETCH_MAX_BYTES:-8388608}
+    volumes:
+      - sightform_secrets:/secrets:ro
+    depends_on:
+      bootstrap:
+        condition: service_completed_successfully
+      postgres:
+        condition: service_healthy
+      inngest:
+        condition: service_started
+      searxng:
+        condition: service_started
+
+  # Optional HTTPS entry for a cloud VM. Not started unless --profile caddy.
+  caddy:
+    profiles: ["caddy"]
+    image: caddy:2.11.9
+    restart: unless-stopped
+    ports:
+      - "${SIGHTFORM_BIND_ADDR:-0.0.0.0}:80:80"
+      - "${SIGHTFORM_BIND_ADDR:-0.0.0.0}:443:443"
+    environment:
+      SIGHTFORM_DOMAIN: ${SIGHTFORM_DOMAIN:-localhost}
+    volumes:
+      - sightform_caddy:/etc/caddy:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      bootstrap:
+        condition: service_completed_successfully
+      web:
+        condition: service_started
+
+volumes:
+  postgres_data:
+    name: sightform_postgres
+  searxng_data:
+    name: sightform_searxng_data
+  sightform_secrets:
+    name: sightform_secrets
+  sightform_init:
+    name: sightform_postgres_init
+  sightform_searxng:
+    name: sightform_searxng_config
+  sightform_caddy:
+    name: sightform_caddy
+  caddy_data:
+    name: sightform_caddy_data
+  caddy_config:
+    name: sightform_caddy_config
